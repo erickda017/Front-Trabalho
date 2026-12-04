@@ -1692,6 +1692,18 @@ inteiras, `/lote` fazia consultas por item e o PDF subia inteiro mesmo já conhe
   (1) chamar `/anexo/checar` antes do `POST .../anexo`; (2) não reenviar `/faturas/sync` da mesma ficha se nada mudou
   (guardar hash local); (3) respeitar `Cache-Control` do `/config`; (4) usar `/lote` (até 50 fichas) em vez de sync individual.
 
+### Bug corrigido: WhatsApp ficava em "conectando..." para sempre, sem QR — 2026-12
+- **Causa**: o WhatsApp passou a recusar (HTTP 405, "Connection Failure") a versão do protocolo que vem fixa dentro do Baileys;
+  o socket fechava antes de gerar o QR e o auto-reconnect reabria em loop imediato, então a tela só via "connecting". **Não** foi
+  causado pelo cache de chaves da auditoria (reproduzido com e sem ele). Com a versão atual o QR sai em ~1,5s.
+- **Correção** (`services/whatsapp.js`): busca a versão atual com `fetchLatestBaileysVersion()` ao conectar (cache 6h, timeout 8s,
+  fallback para a do Baileys; `WA_VERSION="2,3000,1056491763"` fixa à mão). Em 405/428 o cache da versão é descartado.
+  Reconexão automática: 1ª queda reconecta direto; as seguintes com espera crescente (2s…60s). Falha antes do socket existir
+  (banco/credencial) volta o status para `disconnected` em vez de ficar preso em `connecting`. `GET /whatsapp/status` agora
+  devolve `erro` (motivo da última queda) para diagnóstico.
+- Se voltar a acontecer: ver o log do Render (`conexão fechada (statusCode=...)`) e o campo `erro` do status; 405 = versão,
+  401 = sessão deslogada (escanear QR de novo).
+
 ### Frontend
 - `src/lib/usePolling.ts`: polling auto-agendado (não empilha chamadas), pausa com a aba escondida e retoma ao voltar.
 - `disparos.tsx` (progresso do lote): só o `/progresso` (leve) a cada tick; lote + itens só quando os números mudam; 3s rodando,
