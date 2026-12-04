@@ -9,19 +9,37 @@ const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3333/api';
 // CLAUDE.md), então isso é seguro.
 const API_ORIGIN = BASE_URL.replace(/\/api\/?$/, '');
 
+// Uploads grandes (PDFs/planilhas) e importações pesadas passam `timeoutMs` maior; o padrão cobre o backend acordando do sono (Render free).
+const TIMEOUT_PADRAO_MS = 90_000;
+const TIMEOUT_UPLOAD_MS = 300_000;
+
 async function request(path, options = {}) {
   const { data: sessionData } = await supabase.auth.getSession();
   const token = sessionData?.session?.access_token;
 
+  // [2026-12] Antes `{ headers, ...options }` deixava `options.headers` SUBSTITUIR tudo (inclusive o Authorization). Agora mescla.
+  const { headers: extra, timeoutMs = options.body instanceof FormData ? TIMEOUT_UPLOAD_MS : TIMEOUT_PADRAO_MS, signal, ...resto } = options;
   const headers = {
     ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(extra || {}),
   };
 
-  const res = await fetch(`${BASE_URL}${path}`, { headers, ...options });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Erro na requisição');
-  return data;
+  // [2026-12] Timeout: sem isso, backend dormindo/travado deixava a tela "carregando" para sempre (e o polling empilhado).
+  const controle = new AbortController();
+  const timer = setTimeout(() => controle.abort(), timeoutMs);
+  if (signal) signal.addEventListener('abort', () => controle.abort(), { once: true });
+  try {
+    const res = await fetch(`${BASE_URL}${path}`, { ...resto, headers, signal: controle.signal });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Erro na requisição');
+    return data;
+  } catch (err) {
+    if (err?.name === 'AbortError' && !signal?.aborted) throw new Error('O servidor demorou demais para responder. Tente novamente.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Monta `?a=1&b=2` ignorando valores vazios/nulos. */
@@ -301,7 +319,7 @@ export const api = {
       return request(`/clientes/${id}/pdf`, { method: 'POST', body: formData });
     },
     converterLista: (texto) => request('/clientes/converter-lista', { method: 'POST', body: JSON.stringify({ texto }) }),
-    importarLista: (itens) => request('/clientes/importar-lista', { method: 'POST', body: JSON.stringify({ itens }) }),
+    importarLista: (itens) => request('/clientes/importar-lista', { method: 'POST', body: JSON.stringify({ itens }), timeoutMs: TIMEOUT_UPLOAD_MS }),
     // Vincula outro cliente (outro número) como o MESMO cliente -- PDF/pix/
     // valor/vencimento passam a valer pros dois (ver backend/migration-15).
     vincular: (id, outroId) => request(`/clientes/${id}/vincular/${outroId}`, { method: 'POST' }),
@@ -312,7 +330,7 @@ export const api = {
     // linha), o back-end casa cada um com um cliente já cadastrado e marca
     // todos com a tag "Pago" (criada automaticamente, já como "não
     // dispara" -- ver backend/src/routes/clientes.routes.js).
-    importarPagos: (texto) => request('/clientes/importar-pagos', { method: 'POST', body: JSON.stringify({ texto }) }),
+    importarPagos: (texto) => request('/clientes/importar-pagos', { method: 'POST', body: JSON.stringify({ texto }), timeoutMs: TIMEOUT_UPLOAD_MS }),
     // [2026-09] Mesma lista crua colada de sempre, só que pra IDENTIFICAR
     // quem já está cadastrado (sem aplicar tag nem cancelar nada) -- usado
     // pra montar um grupo de disparo a partir de uma lista (ver

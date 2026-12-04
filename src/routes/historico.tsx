@@ -9,6 +9,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { usePolling } from "@/lib/usePolling";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -159,11 +160,15 @@ function DetalhesLote({
   // abre o Histórico e encontra um lote "em andamento" não tinha nenhuma
   // forma de ver o progresso mudar nem de saber que pausar/interromper
   // funcionou, precisava fechar e reabrir o painel pra conferir.
-  useEffect(() => {
-    if (statusAtual !== "em_andamento") return;
-    const interval = setInterval(carregar, 4000);
-    return () => clearInterval(interval);
-  }, [statusAtual, carregar]);
+  // [2026-12] Pausa com a aba escondida e nunca empilha uma chamada sobre a outra (usePolling).
+  usePolling(
+    async () => {
+      await carregar();
+      return 5000;
+    },
+    { ativo: statusAtual === "em_andamento" },
+    [statusAtual, carregar],
+  );
 
   async function pausar() {
     setAcao("pausar");

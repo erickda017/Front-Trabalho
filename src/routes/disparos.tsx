@@ -47,6 +47,7 @@ import { statusDoItem, VARIAVEIS_MENSAGEM, type ConfigDisparo } from "@/lib/type
 import * as XLSX from "xlsx";
 import { formatarTelefone, normalizarListaTelefones } from "@/lib/telefonesAvulsos";
 import { listarTodosClientes } from "@/lib/clientesPaginados";
+import { usePolling } from "@/lib/usePolling";
 
 export const Route = createFileRoute("/disparos")({
   head: () => ({
@@ -1194,33 +1195,36 @@ function ProgressoDisparo({
   }, [envioAtivoId]);
 
   useEffect(() => {
-    let cancelado = false;
-    let interval: ReturnType<typeof setInterval> | null = null;
+    carregar();
+  }, [carregar]);
 
-    async function tick() {
-      if (cancelado) return;
-      await carregar();
-    }
-    tick();
-    interval = setInterval(async () => {
-      if (cancelado) return;
+  // [2026-12] Antes: a cada 3s, SEMPRE, 3 chamadas (progresso + lote + lista de itens) -- mesmo com o lote concluído e com a
+  // aba escondida. Agora: só o progresso (leve) em cada tick; lote e itens só são rebaixados quando os números mudaram;
+  // pausa com a aba escondida; 3s só com o lote rodando, 10s se pausado/agendado, e para quando termina.
+  const ultimaAssinatura = useRef("");
+  usePolling(
+    async () => {
       const p = await api.envios.progresso(envioAtivoId).catch(() => null);
-      if (cancelado) return;
-      if (p) setProgresso(p);
-      const [e, i] = await Promise.all([
-        api.envios.buscar(envioAtivoId).catch(() => null),
-        api.envios.itens(envioAtivoId).catch(() => null),
-      ]);
-      if (cancelado) return;
-      if (e) setEnvio(e);
-      if (i) setItens(i);
-    }, 3000);
-
-    return () => {
-      cancelado = true;
-      if (interval) clearInterval(interval);
-    };
-  }, [envioAtivoId, carregar]);
+      if (!p) return 10_000;
+      setProgresso(p);
+      const assinatura = [p.status, p.total, p.enviados, p.entregues, p.lidos, p.falhas, p.pendentes, p.cancelados, p.numeros_invalidos].join("|");
+      if (assinatura !== ultimaAssinatura.current) {
+        ultimaAssinatura.current = assinatura;
+        const [e, i] = await Promise.all([
+          api.envios.buscar(envioAtivoId).catch(() => null),
+          api.envios.itens(envioAtivoId).catch(() => null),
+        ]);
+        if (e) setEnvio(e);
+        if (i) setItens(i);
+      }
+      if (p.status === "em_andamento") return 3000;
+      if (p.status === "pausado" || p.status === "agendado" || p.status === "pendente") return 10_000;
+      return false; // concluído/cancelado: as ações do usuário recarregam por conta própria
+    },
+    { ativo: true },
+    // envio?.status: se o lote volta a rodar (reenviar erros, retomar) depois de o polling ter parado, ele recomeça
+    [envioAtivoId, envio?.status],
+  );
 
   async function iniciar() {
     setAcao("iniciar");

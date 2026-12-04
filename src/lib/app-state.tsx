@@ -162,11 +162,15 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   // Contador de falhas seguidas -- usado tanto pro backoff do polling quanto pra
   // decidir quando de fato mostrar "desconectado" (ver comentário abaixo).
   const falhasSeguidasRef = useRef(0);
+  const transitoriaRef = useRef(true); // 1ª checagem: assume que pode estar mudando
 
   const refreshConexao = useCallback(async () => {
     try {
       const dados = await api.whatsapp.statusAmbosSlots();
       falhasSeguidasRef.current = 0;
+      // [2026-12] Só vale insistir a cada 3s enquanto algo está mudando (QR na tela / conectando); estável = intervalo maior.
+      const estados = [dados?.[1]?.status, dados?.[2]?.status];
+      transitoriaRef.current = estados.some((st) => st === "qr" || st === "connecting");
       setConexao(dados?.[1] ?? conexaoVazia);
       setConexaoSlot2(dados?.[2] ?? conexaoVazia);
       setConexaoErro(null);
@@ -202,24 +206,38 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     let timeoutId: ReturnType<typeof setTimeout>;
 
     const INTERVALO_BASE_MS = 3000;
+    const INTERVALO_ESTAVEL_MS = 12_000;
     const INTERVALO_MAX_MS = 30000;
 
-    async function verificar() {
+    // O relógio local bate a cada 3s (não custa rede); a requisição só sai se algo está mudando (QR/conectando) ou se já
+    // passou o intervalo "estável". Assim, clicar em Conectar (que marca transitório) reage em até 3s.
+    let ultimaChecagem = 0;
+    async function verificar(forcar = false) {
       if (cancelado) return;
-      await refreshConexao();
-      if (cancelado) return;
-
-      const proximoIntervalo = Math.min(
-        INTERVALO_BASE_MS * 2 ** falhasSeguidasRef.current,
-        INTERVALO_MAX_MS,
-      );
-      timeoutId = setTimeout(verificar, proximoIntervalo);
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return; // volta pelo aoVoltar
+      const falhas = falhasSeguidasRef.current;
+      const espera = Math.min((transitoriaRef.current ? INTERVALO_BASE_MS : INTERVALO_ESTAVEL_MS) * 2 ** falhas, INTERVALO_MAX_MS);
+      if (forcar || Date.now() - ultimaChecagem >= espera - 200) {
+        ultimaChecagem = Date.now();
+        await refreshConexao();
+        if (cancelado) return;
+      }
+      timeoutId = setTimeout(() => verificar(), INTERVALO_BASE_MS);
     }
 
-    verificar();
+    const aoVoltar = () => {
+      if (document.visibilityState === "visible") {
+        clearTimeout(timeoutId);
+        verificar(true);
+      }
+    };
+    document.addEventListener("visibilitychange", aoVoltar);
+
+    verificar(true);
     return () => {
       cancelado = true;
       clearTimeout(timeoutId);
+      document.removeEventListener("visibilitychange", aoVoltar);
     };
   }, [session, refreshConexao]);
 
