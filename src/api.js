@@ -335,7 +335,12 @@ export const api = {
     // quem já está cadastrado (sem aplicar tag nem cancelar nada) -- usado
     // pra montar um grupo de disparo a partir de uma lista (ver
     // routes/disparos.tsx, ColarListaDialog).
-    identificarLista: (texto) => request('/clientes/identificar-lista', { method: 'POST', body: JSON.stringify({ texto }) }),
+    // [2026-12] `cadastrarNovos`: quem foi colado e não está cadastrado é cadastrado na hora (Disparo -> Colar lista).
+    identificarLista: (texto, { cadastrarNovos = false } = {}) =>
+      request('/clientes/identificar-lista', { method: 'POST', body: JSON.stringify({ texto, cadastrar_novos: cadastrarNovos }), timeoutMs: TIMEOUT_UPLOAD_MS }),
+    // [2026-12] Disparo -> Colar números: cada número vira um cliente (o que já existe é só localizado).
+    resolverTelefones: (telefones) =>
+      request('/clientes/resolver-telefones', { method: 'POST', body: JSON.stringify({ telefones }), timeoutMs: TIMEOUT_UPLOAD_MS }),
     // Confirma a promoção FPD -> SPD sugerida (ver sugestoes_spd acima) --
     // `dataPrazo` opcional sobrescreve a data sugerida (formato YYYY-MM-DD).
     promoverSpd: (id, dataPrazo) => request(`/clientes/${id}/promover-spd`, { method: 'POST', body: JSON.stringify({ data_prazo: dataPrazo || undefined }) }),

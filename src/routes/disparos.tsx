@@ -46,7 +46,6 @@ import { cn } from "@/lib/utils";
 import { statusDoItem, VARIAVEIS_MENSAGEM, type ConfigDisparo } from "@/lib/types";
 import * as XLSX from "xlsx";
 import { formatarTelefone, normalizarListaTelefones } from "@/lib/telefonesAvulsos";
-import { listarTodosClientes } from "@/lib/clientesPaginados";
 import { usePolling } from "@/lib/usePolling";
 
 export const Route = createFileRoute("/disparos")({
@@ -137,35 +136,63 @@ function AvisoForaDoDisparo({
 // nenhum: não cria cliente, não aplica tag). Pensado pra colar um relatório
 // de inadimplência/cobrança direto, sem precisar caçar cliente por cliente
 // na tela de Clientes.
-// [2026-10] "Colar números": só a lista de telefones, sem nome nem cadastro.
-// Os números vão direto pro lote (backend: POST /envios com `telefones`,
-// ver backend/src/lib/telefonesAvulsos.js) -- não cria cliente nenhum.
+// [2026-12] "Colar números": só a lista de telefones. NÃO precisa de cadastro prévio -- o backend
+// (POST /clientes/resolver-telefones) localiza quem já está cadastrado e CADASTRA quem não está (nome provisório
+// "Cliente (11) 99999-9999", ajustável depois na tela Clientes). Os clientes entram no lote como qualquer outro.
+// (Antes eram "números avulsos" sem cliente; o endpoint POST /envios com `telefones` continua existindo, mas a tela não o usa.)
 function ColarNumerosDialog({
   aberto,
   onOpenChange,
-  onConfirmar,
 }: {
   aberto: boolean;
   onOpenChange: (v: boolean) => void;
-  onConfirmar: (telefones: string[]) => void;
 }) {
+  const { selecionados, setSelecionados, refreshClientes } = useAppState();
   const [texto, setTexto] = useState("");
+  const [processando, setProcessando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
   const previa = normalizarListaTelefones(texto);
 
   function fechar() {
     setTexto("");
+    setErro(null);
     onOpenChange(false);
   }
 
+  async function usar() {
+    if (!previa.validos.length) return;
+    setProcessando(true);
+    setErro(null);
+    try {
+      // O backend aceita até 5000 números por chamada.
+      const ids: string[] = [];
+      let criados = 0;
+      for (let i = 0; i < previa.validos.length; i += 5000) {
+        const r = await api.clientes.resolverTelefones(previa.validos.slice(i, i + 5000));
+        ids.push(...r.itens.map((x) => x.cliente_id));
+        criados += r.criados;
+      }
+      if (!ids.length) throw new Error("Nenhum número pôde ser usado.");
+      setSelecionados([...new Set([...selecionados, ...ids])]);
+      if (criados) await refreshClientes(); // traz os recém-cadastrados para a lista de destinatários
+      toast.success(`${ids.length} número(s) no lote` + (criados ? ` (${criados} cadastrado(s) agora).` : "."));
+      fechar();
+    } catch (e) {
+      setErro((e as Error).message);
+    } finally {
+      setProcessando(false);
+    }
+  }
+
   return (
-    <Dialog open={aberto} onOpenChange={(v) => !v && fechar()}>
+    <Dialog open={aberto} onOpenChange={(v) => !v && !processando && fechar()}>
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Colar números</DialogTitle>
           <DialogDescription>
             Um número por linha (ou separados por vírgula). Pode colar com ou sem formatação:
             &quot;(11) 99999-9999&quot;, &quot;11999999999&quot;, &quot;+55 11 99999-9999&quot;. Não
-            precisa de nome e não cria cadastro.
+            precisa estar cadastrado: quem ainda não existe é cadastrado automaticamente.
           </DialogDescription>
         </DialogHeader>
         <textarea
@@ -176,6 +203,7 @@ function ColarNumerosDialog({
           autoFocus
           className="bg-surface text-foreground border-border focus-ring min-h-0 w-full flex-1 rounded-md border px-3 py-2 font-mono text-xs"
         />
+        {erro && <Aviso tone="danger">{erro}</Aviso>}
         {texto.trim() && (
           <div className="space-y-2 text-sm">
             <p className="text-success font-medium">{previa.validos.length} número(s) válido(s)</p>
@@ -189,18 +217,11 @@ function ColarNumerosDialog({
           </div>
         )}
         <DialogFooter>
-          <Botao variante="outline" onClick={fechar}>
+          <Botao variante="outline" onClick={fechar} disabled={processando}>
             Cancelar
           </Botao>
-          <Botao
-            variante="primary"
-            disabled={!previa.validos.length}
-            onClick={() => {
-              onConfirmar(previa.validos);
-              fechar();
-            }}
-          >
-            <CheckCircle2 className="size-4" />
+          <Botao variante="primary" disabled={!previa.validos.length || processando} onClick={usar}>
+            {processando ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
             Usar {previa.validos.length} número(s)
           </Botao>
         </DialogFooter>
@@ -216,7 +237,7 @@ function ColarListaDialog({
   aberto: boolean;
   onOpenChange: (v: boolean) => void;
 }) {
-  const { selecionados, setSelecionados } = useAppState();
+  const { selecionados, setSelecionados, refreshClientes } = useAppState();
   const [texto, setTexto] = useState("");
   const [identificando, setIdentificando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
@@ -236,7 +257,8 @@ function ColarListaDialog({
     setIdentificando(true);
     setErro(null);
     try {
-      const r = await api.clientes.identificarLista(texto);
+      // [2026-12] cadastrarNovos: quem não está cadastrado é cadastrado agora e entra no lote (não precisa de pré-cadastro).
+      const r = await api.clientes.identificarLista(texto, { cadastrarNovos: true });
       setResultado(r);
     } catch (e) {
       setErro((e as Error).message);
@@ -245,11 +267,15 @@ function ColarListaDialog({
     }
   }
 
-  function adicionarAoLote() {
+  async function adicionarAoLote() {
     if (!resultado || !resultado.encontrados.length) return;
     const mesclado = new Set([...selecionados, ...resultado.encontrados.map((e) => e.cliente_id)]);
     setSelecionados([...mesclado]);
-    toast.success(`${resultado.encontrados.length} cliente(s) adicionado(s) ao lote.`);
+    const novos = resultado.cadastrados ?? 0;
+    if (novos) await refreshClientes(); // traz os recém-cadastrados para a lista de destinatários
+    toast.success(
+      `${resultado.encontrados.length} cliente(s) adicionado(s) ao lote` + (novos ? ` (${novos} cadastrado(s) agora).` : "."),
+    );
     fechar();
   }
 
@@ -260,9 +286,9 @@ function ColarListaDialog({
           <DialogTitle>Selecionar destinatários por lista colada</DialogTitle>
           <DialogDescription>
             Cole a mesma lista crua de sempre (nome, contrato, telefone etc. -- 1 cliente por
-            bloco, como em &quot;Converter lista&quot; ou &quot;Importar clientes pagos&quot;). O
-            sistema identifica quem já está cadastrado e adiciona ao lote -- não cria cliente novo,
-            não aplica tag nenhuma.
+            bloco, como em &quot;Converter lista&quot; ou &quot;Importar clientes pagos&quot;). Não
+            precisa estar cadastrado: quem já existe é adicionado ao lote e quem ainda não existe é
+            cadastrado automaticamente (com os dados da própria lista). Não aplica tag nenhuma.
           </DialogDescription>
         </DialogHeader>
 
@@ -299,7 +325,8 @@ function ColarListaDialog({
           <>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto text-sm">
               <p className="text-success text-sm font-medium">
-                {resultado.encontrados.length} de {resultado.total_colados} identificado(s)
+                {resultado.encontrados.length} de {resultado.total_colados} no lote
+                {(resultado.cadastrados ?? 0) > 0 && ` (${resultado.cadastrados} cadastrado(s) agora)`}
               </p>
               {resultado.encontrados.length > 0 && (
                 <ul className="border-border max-h-40 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">
@@ -312,6 +339,7 @@ function ColarListaDialog({
                       <span className="min-w-0 flex-1 truncate">
                         {e.cliente_nome}
                         {e.ambiguo && <span className="text-warning ml-1.5 text-[10px]">(nome ambíguo)</span>}
+                        {e.novo && <span className="text-success ml-1.5 text-[10px]">(novo)</span>}
                       </span>
                       <span className="text-subtle shrink-0 font-mono">{e.cliente_telefone}</span>
                     </li>
@@ -328,8 +356,13 @@ function ColarListaDialog({
               )}
               {resultado.nao_encontrados.length > 0 && (
                 <Aviso tone="info">
-                  {resultado.nao_encontrados.length} não encontrado(s), sem cadastro que bata:{" "}
+                  {resultado.nao_encontrados.length} ficaram de fora (sem telefone na lista, não dá para cadastrar):{" "}
                   {resultado.nao_encontrados.join(", ")}
+                </Aviso>
+              )}
+              {(resultado.erros_cadastro?.length ?? 0) > 0 && (
+                <Aviso tone="warning">
+                  Não consegui cadastrar: {resultado.erros_cadastro!.map((x) => x.nome).join(", ")}
                 </Aviso>
               )}
             </div>
@@ -439,7 +472,7 @@ function UparPlanilhaDialog({
   onOpenChange: (v: boolean) => void;
   onConcluir: () => void;
 }) {
-  const { clientes, setSelecionados, refreshClientes } = useAppState();
+  const { setSelecionados, refreshClientes } = useAppState();
   const [arquivoNome, setArquivoNome] = useState<string | null>(null);
   const [lido, setLido] = useState<ReturnType<typeof lerPlanilhaDisparo> | null>(null);
   const [erro, setErro] = useState<string | null>(null);
@@ -469,22 +502,20 @@ function UparPlanilhaDialog({
     setProcessando(true);
     setErro(null);
     try {
-      const jaCadastrados = new Set(clientes.map((c) => c.telefone));
-      const novos = lido.linhas.filter((l) => !jaCadastrados.has(l.numero));
+      // [2026-12] Manda TODAS as linhas: o backend cadastra o que falta e devolve o id de cada uma (novo ou já cadastrado),
+      // sem depender da lista local (que podia estar desatualizada) nem recarregar a carteira inteira só para achar ids.
       let cadastrados = 0;
+      const ids: string[] = [];
       // O backend aceita até 1000 linhas por chamada.
-      for (let i = 0; i < novos.length; i += 1000) {
+      for (let i = 0; i < lido.linhas.length; i += 1000) {
         const r = await api.clientes.importarLista(
-          novos.slice(i, i + 1000).map((l) => ({ nome: l.nome, numero: l.numero, valor: l.valor, arquivo: "" })),
+          lido.linhas.slice(i, i + 1000).map((l) => ({ nome: l.nome, numero: l.numero, valor: l.valor, arquivo: "" })),
         );
         cadastrados += r.criados;
+        for (const c of r.clientes ?? []) if (c.cliente_id) ids.push(c.cliente_id);
       }
-      // Recarrega a carteira pra pegar os ids (importar-lista só devolve contagem).
-      const todos = novos.length ? await listarTodosClientes() : clientes;
-      if (novos.length) await refreshClientes();
-      const porTelefone = new Map(todos.map((c) => [c.telefone, c.id]));
-      const ids = lido.linhas.map((l) => porTelefone.get(l.numero)).filter((x): x is string => !!x);
       if (!ids.length) throw new Error("Nenhum cliente da planilha ficou disponível pra disparo.");
+      if (cadastrados) await refreshClientes();
       setSelecionados([...new Set(ids)]);
       toast.success(
         `${ids.length} cliente(s) na lista de disparo` + (cadastrados ? ` (${cadastrados} novo(s) cadastrado(s)).` : "."),
@@ -552,84 +583,39 @@ function UparPlanilhaDialog({
   );
 }
 
-function EtapaDestinatarios({
-  telefonesAvulsos,
-  setTelefonesAvulsos,
-}: {
-  telefonesAvulsos: string[];
-  setTelefonesAvulsos: (t: string[]) => void;
-}) {
+function EtapaDestinatarios() {
   const { selecionados, toggleSelecionado, limparSelecionados, clientes } = useAppState();
   const clientesSelecionados = clientes.filter((c) => selecionados.includes(c.id));
   const [colarListaAberto, setColarListaAberto] = useState(false);
   const [colarNumerosAberto, setColarNumerosAberto] = useState(false);
-  const modoNumeros = telefonesAvulsos.length > 0;
-
-  function usarNumeros(telefones: string[]) {
-    setTelefonesAvulsos(telefones);
-    // Lote é OU de clientes OU de números -- não mistura (o backend também não).
-    if (selecionados.length) {
-      limparSelecionados();
-      toast.info("Seleção de clientes limpa: este lote vai só para os números colados.");
-    }
-  }
 
   return (
     <SectionCard
       titulo="Destinatários"
-      descricao={
-        modoNumeros
-          ? `${telefonesAvulsos.length} número(s) colado(s) para este lote (sem cadastro).`
-          : selecionados.length > 0
-            ? `${selecionados.length} cliente(s) selecionado(s) para este lote.`
-            : undefined
-      }
+      descricao={selecionados.length > 0 ? `${selecionados.length} cliente(s) selecionado(s) para este lote.` : undefined}
       acoes={
         <div className="flex items-center gap-1.5">
           <Botao variante="ghost" tamanho="sm" onClick={() => setColarNumerosAberto(true)}>
             <Phone className="size-3.5" />
             Colar números
           </Botao>
-          {!modoNumeros && (
-            <Botao variante="ghost" tamanho="sm" onClick={() => setColarListaAberto(true)}>
-              <ClipboardPaste className="size-3.5" />
-              Colar lista
+          <Botao variante="ghost" tamanho="sm" onClick={() => setColarListaAberto(true)}>
+            <ClipboardPaste className="size-3.5" />
+            Colar lista
+          </Botao>
+          {selecionados.length > 0 && (
+            <Botao variante="ghost" tamanho="sm" onClick={limparSelecionados}>
+              Limpar seleção
             </Botao>
-          )}
-          {modoNumeros ? (
-            <Botao variante="ghost" tamanho="sm" onClick={() => setTelefonesAvulsos([])}>
-              Limpar números
-            </Botao>
-          ) : (
-            selecionados.length > 0 && (
-              <Botao variante="ghost" tamanho="sm" onClick={limparSelecionados}>
-                Limpar seleção
-              </Botao>
-            )
           )}
         </div>
       }
     >
-      {modoNumeros ? (
-        <ul className="divide-border max-h-72 divide-y overflow-y-auto rounded-md border border-border">
-          {telefonesAvulsos.map((t) => (
-            <li key={t} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-              <span className="font-mono text-xs">{formatarTelefone(t)}</span>
-              <button
-                onClick={() => setTelefonesAvulsos(telefonesAvulsos.filter((x) => x !== t))}
-                aria-label={`Remover ${t}`}
-                className="text-subtle hover:text-destructive shrink-0 p-1"
-              >
-                <X className="size-3.5" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : selecionados.length === 0 ? (
+      {selecionados.length === 0 ? (
         <EmptyState
           icon={Users}
           titulo="Nenhum destinatário"
-          descricao="Selecione clientes na aba Clientes, cole uma lista crua (relatório de cobrança), ou cole só os números de WhatsApp."
+          descricao="Selecione clientes na aba Clientes, cole uma lista crua (relatório de cobrança), cole só os números de WhatsApp ou suba uma planilha -- quem ainda não está cadastrado é cadastrado automaticamente."
           acao={
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Link to="/clientes">
@@ -669,7 +655,7 @@ function EtapaDestinatarios({
       )}
 
       <ColarListaDialog aberto={colarListaAberto} onOpenChange={setColarListaAberto} />
-      <ColarNumerosDialog aberto={colarNumerosAberto} onOpenChange={setColarNumerosAberto} onConfirmar={usarNumeros} />
+      <ColarNumerosDialog aberto={colarNumerosAberto} onOpenChange={setColarNumerosAberto} />
     </SectionCard>
   );
 }
@@ -1081,7 +1067,6 @@ function ConfirmarDisparo({
   aberto,
   onOpenChange,
   totalClientes,
-  modoNumeros = false,
   modo,
   agendarPara,
   onConfirmar,
@@ -1090,7 +1075,6 @@ function ConfirmarDisparo({
   aberto: boolean;
   onOpenChange: (v: boolean) => void;
   totalClientes: number;
-  modoNumeros?: boolean;
   modo: ModoDisparo;
   agendarPara: string;
   onConfirmar: () => void;
@@ -1110,11 +1094,10 @@ function ConfirmarDisparo({
         </DialogHeader>
         <div className="space-y-2 text-sm">
           <p>
-            Você está prestes a enviar para <strong>{totalClientes}</strong>{" "}
-            {modoNumeros ? "número(s) colado(s)" : "cliente(s)"}.
+            Você está prestes a enviar para <strong>{totalClientes}</strong> cliente(s).
           </p>
           <p className="text-muted-foreground">
-            Anexo: {modoNumeros ? "somente mensagem de texto (números sem cadastro não têm PDF)" : anexoLabel}
+            Anexo: {anexoLabel}
           </p>
           <p className="text-muted-foreground">
             {agendarPara
@@ -1574,9 +1557,6 @@ function Disparo() {
   const [erro, setErro] = useState<string | null>(null);
   const [foraDoDisparo, setForaDoDisparo] = useState<ClienteIgnoradoDisparo[]>([]);
   const [confirmarAberto, setConfirmarAberto] = useState(false);
-  // [2026-10] "Colar números": lote só com telefones, sem cliente cadastrado.
-  const [telefonesAvulsos, setTelefonesAvulsos] = useState<string[]>([]);
-  const modoNumeros = telefonesAvulsos.length > 0;
   const [uparPlanilhaAberto, setUparPlanilhaAberto] = useState(false);
 
   // Se não há um lote "ativo" guardado nesta aba (sessionStorage perdido --
@@ -1613,12 +1593,8 @@ function Disparo() {
 
       const variacoesPreenchidas = templates.map((t) => t.trim()).filter(Boolean);
 
-      if (modoNumeros && modo === "pix") {
-        throw new Error('Números colados não têm Pix cadastrado -- troque o modo "só Pix" por outro antes de disparar.');
-      }
       const envio = await api.envios.criar({
-        cliente_ids: modoNumeros ? [] : selecionados,
-        ...(modoNumeros ? { telefones: telefonesAvulsos } : {}),
+        cliente_ids: selecionados,
         // NOTA: o backend (POST /envios) espera "mensagem", não "template_mensagem"
         // -- estava divergente aqui, o que fazia a criação sempre falhar com
         // "mensagem é obrigatória" quando disparada direto por essa tela (fora
@@ -1644,7 +1620,6 @@ function Disparo() {
       if (envio.ignorados_invalidos) toast.warning(`${envio.ignorados_invalidos} número(s) inválido(s) ficaram de fora.`);
 
       limparSelecionados();
-      setTelefonesAvulsos([]);
       setEnvioAtivoId(envio.id);
       setConfirmarAberto(false);
       if (!agendarPara) {
@@ -1657,13 +1632,8 @@ function Disparo() {
     }
   }
 
-  const totalDestinatarios = modoNumeros ? telefonesAvulsos.length : selecionados.length;
+  const totalDestinatarios = selecionados.length;
   const podeConfirmar = totalDestinatarios > 0 && templates.some((t) => t.trim().length > 0);
-  // Número colado não tem nome/valor/vencimento/Pix: essas variáveis saem vazias.
-  const variaveisVazias = modoNumeros
-    ? ["{{nome}}", "{{valor}}", "{{vencimento}}", "{{pix}}"].filter((v) => templates.some((t) => t.includes(v)))
-    : [];
-
   return (
     <AppShell
       title="Novo disparo"
@@ -1688,7 +1658,7 @@ function Disparo() {
       <UparPlanilhaDialog
         aberto={uparPlanilhaAberto}
         onOpenChange={setUparPlanilhaAberto}
-        onConcluir={() => setTelefonesAvulsos([])}
+        onConcluir={() => undefined}
       />
       <div className="space-y-6">
         {erro && <Aviso tone="danger">{erro}</Aviso>}
@@ -1700,7 +1670,7 @@ function Disparo() {
           <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
             {/* Coluna principal: o que MUDA a cada disparo. */}
             <div className="min-w-0 space-y-6">
-              <EtapaDestinatarios telefonesAvulsos={telefonesAvulsos} setTelefonesAvulsos={setTelefonesAvulsos} />
+              <EtapaDestinatarios />
               <EtapaMensagem templates={templates} setTemplates={setTemplates} />
             </div>
 
@@ -1738,18 +1708,6 @@ function Disparo() {
                 {totalDestinatarios === 0 && (
                   <p className="text-subtle mt-2 text-xs">Selecione ao menos um cliente ou cole números para continuar.</p>
                 )}
-                {variaveisVazias.length > 0 && (
-                  <Aviso tone="warning" className="mt-3">
-                    A mensagem usa {variaveisVazias.join(", ")}, mas números colados não têm esses dados -- vão sair
-                    em branco. Ex.: &quot;Olá {"{{nome}}"}, tudo bem?&quot; vira &quot;Olá , tudo bem?&quot;.
-                  </Aviso>
-                )}
-                {modoNumeros && modo === "pix" && (
-                  <Aviso tone="danger" className="mt-3">
-                    O modo &quot;só Pix&quot; não funciona com números colados (eles não têm Pix). Troque o modo em
-                    Configurações avançadas.
-                  </Aviso>
-                )}
               </SectionCard>
 
               <EtapaConexao />
@@ -1770,7 +1728,6 @@ function Disparo() {
               aberto={confirmarAberto}
               onOpenChange={setConfirmarAberto}
               totalClientes={totalDestinatarios}
-              modoNumeros={modoNumeros}
               modo={modo}
               agendarPara={agendarPara}
               onConfirmar={criarEIniciar}
