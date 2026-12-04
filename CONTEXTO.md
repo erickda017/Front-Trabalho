@@ -289,6 +289,17 @@ Duas formas de gerar um disparo:
     haves de qualidade de código (duplicações menores, acessibilidade,
     testes automatizados, naming `created_at`/`criado_em` no banco).
 
+- **[2026-11] "Upar planilha para disparo" + modo Livre por padrão (aba
+  Novo disparo, `routes/disparos.tsx`).** Ao lado de "Baixar planilha
+  exemplo": o operador sobe .xlsx/.xls/.csv (colunas `nome` + `numero`;
+  aceita também telefone/celular/whatsapp e `valor`), o navegador lê com
+  `xlsx`, mostra prévia (válidos/repetidos/inválidos) e, ao confirmar,
+  cadastra só quem ainda não existe (`POST /clientes/importar-lista`, que
+  nunca duplica por telefone/contrato), recarrega a carteira e seleciona
+  todos como destinatários do lote (limpa "números colados", pois lote é OU
+  clientes OU números). Sem mudança de backend. Além disso, "Configurações
+  avançadas" agora abre em **Livre** (antes "com PDF").
+
 ## [2026-08] Safras (FPD/SPD) e histórico consolidado
 
 Pedido: acompanhar clientes por "safra" mensal de 60 dias (primeira fatura + segunda
@@ -1625,3 +1636,85 @@ libs novas.
   produção (rendering de PDF com `@napi-rs/canvas` é a parte mais nova/arriscada
   desta rodada).
 
+
+## [2026-12] Auditoria de performance e banda (backend + extensão EnnyChat + front)
+
+Motivo: auditoria pedida pelo dono + "uso de banda ficou muito alto depois de inserir a extensão (EnnyChat)".
+Tudo abaixo é retrocompatível: o backend tem **fallback** para o caminho antigo enquanto a migration não rodou.
+
+### Migration nova: `Backend-Trabalho/migration-35-performance-agregacoes.sql` (RODAR no Supabase)
+- Funções SQL (só `service_role`): `envio_resumos`, `dashboard_resumo`, `supervisor_resumo_operadores`, `clientes_por_disparo`,
+  `clientes_stats_disparo`, `ennychat_pendencias`; mais 5 índices. Idempotente (pode rodar de novo).
+- Validada num Postgres 16 local com dados de exemplo. **Não foi aplicada em nenhum projeto Supabase** pela sessão que a escreveu
+  (nenhum dos projetos acessíveis era claramente o deste sistema; o "tablemax" estava pausado). Sem ela o sistema funciona pelo
+  caminho antigo (mais lento e com mais tráfego) e loga `[agregacoes] função X não existe no banco`.
+- Padrão `chamarRpc` (`src/lib/consultasAgregadas.js`): função ausente/erro/exceção → `{ indisponivel: true }` e a rota usa o
+  caminho antigo; reverifica a cada 60s.
+
+### Bug corrigido: contadores errados acima de 1000 linhas
+- O PostgREST corta toda resposta em 1000 linhas ("Max rows"); `.limit(20000)` não resolve e `.in()` com ~150+ uuids estoura a URL.
+  Contadores de lote/dashboard/supervisor somavam em JS sobre linhas truncadas (número errado e muito tráfego). Agora o banco soma
+  (RPC) e o fallback pagina (`buscarTodos`) / divide em blocos (`emBlocos`) / filtra o dono por join (`envios!inner(usuario_id)`).
+- Tela Clientes, filtro "recebeu disparo": antes mandava milhares de ids na URL e o erro era ignorado (zerava a contagem em
+  silêncio). Agora `clientes_por_disparo` (RPC) com fallback.
+- Filtro por tag vazio devolvia `[]` em vez de `{ itens: [], total: 0 }` (a tela quebrava). Corrigido.
+- Chat: `/conversas/:id/mensagens` devolvia as 500 mensagens MAIS ANTIGAS; agora as 500 mais recentes (em ordem cronológica).
+- `clientes.routes.js` tinha um byte NUL no meio do código (virava "binary" no git/grep); trocado por `\u0000`.
+
+### Banda / consumo do backend
+- **Auth** (`middleware/auth.js`): cache de sessão 60s por token (`AUTH_CACHE_TTL_MS`, `limparCacheAuth()`); o upsert em `perfis`
+  só na primeira vez. Trade-off: sessão revogada continua valendo até 60s *neste processo* (1 instância no Render).
+- **Token da extensão** (`lib/tokenExtensao.js`): cache de token válido 60s; limpo ao criar (revoga excedente) / revogar.
+- **Baileys**: `makeCacheableSignalKeyStore` + leitura/gravação de chaves em lote em `supabaseAuthState.js` (antes 1 SELECT/UPSERT
+  por chave, dezenas por mensagem). Sync de histórico (`messaging-history.set`) não baixa mais mídia (`processarMensagem(..., {baixarMidia:false})`).
+- **Fila de disparo** (`dispatchQueue.js`): itens pendentes paginados; contador diário em memória.
+- **Importação de lista** (`/clientes/importar-lista`): INSERT em lotes de 100; associa pendências só se existirem PDFs/Pix pendentes.
+- `GET /envios/:id/itens` com select enxuto; busca com >150 ids → 400 (antes estourava a URL).
+- Safras/tags: consultas em blocos/paginadas; consolidação itera `perfis`.
+- Dashboard e supervisor: cache de 15s (`lib/cacheCurto.js`, dedupe de chamadas simultâneas).
+
+### Extensão EnnyChat — por que a banda subiu e o que mudou (`routes/ennychat.routes.js`, `lib/ennychat/cliente.js`)
+Causas: a extensão reenvia a MESMA ficha toda hora; cada envio fazia UPDATE incondicional em `clientes` (`ennychat_status_em`),
+upsert incondicional em `ennychat_faturas`, `auth.getUser` + upsert em `perfis` por requisição, `/pendencias` baixava 3 tabelas
+inteiras, `/lote` fazia consultas por item e o PDF subia inteiro mesmo já conhecido.
+- `planejarSync`: mesmo status e carimbo com <6h → não regrava (`ennychat_status_em` agora = "desde quando está neste status",
+  renovado a cada 6h); sem campos a mudar → sem UPDATE.
+- `registrarStatusConhecido`: UPDATE condicional (`or status is null / neq`) — só grava se o status mudou **ou** o espelho
+  `status_operador` ainda não é o esperado (o espelho precisa ser reaplicado quando todas as faturas viram pagas).
+- `gravarFaturas`: assinatura em memória (30 min) pula o upsert idêntico; muda qualquer campo → grava.
+- `/pendencias`: RPC `ennychat_pendencias` (≤100 linhas finais) com fallback legado; cache de 5s por usuário, invalidado por
+  qualquer escrita nesta rota (inclui `PUT /config`).
+- `GET /config`: `Cache-Control: private, max-age=30`; TTL interno da config 10s→60s (gravar a config invalida na hora).
+- `/estado`, `/pix`, `/bloqueio`: selecionam só as colunas necessárias; `ultimoAnexo` só traz `verificacoes` no `/estado`.
+- **Novo** `POST /faturas/:idExterno/anexo/checar` `{ anexo_id | sha256, origem? }` → `{ precisa_enviar, estado, motivo }`:
+  a extensão pode perguntar ANTES de subir o PDF e evitar o upload repetido. Regra compartilhada com o upload (`deveReprocessar`).
+- **A extensão em si (Chrome, "Voxcel Assistente") não está neste repositório** — para completar o ganho, no lado dela:
+  (1) chamar `/anexo/checar` antes do `POST .../anexo`; (2) não reenviar `/faturas/sync` da mesma ficha se nada mudou
+  (guardar hash local); (3) respeitar `Cache-Control` do `/config`; (4) usar `/lote` (até 50 fichas) em vez de sync individual.
+
+### Bug corrigido: WhatsApp ficava em "conectando..." para sempre, sem QR — 2026-12
+- **Causa**: o WhatsApp passou a recusar (HTTP 405, "Connection Failure") a versão do protocolo que vem fixa dentro do Baileys;
+  o socket fechava antes de gerar o QR e o auto-reconnect reabria em loop imediato, então a tela só via "connecting". **Não** foi
+  causado pelo cache de chaves da auditoria (reproduzido com e sem ele). Com a versão atual o QR sai em ~1,5s.
+- **Correção** (`services/whatsapp.js`): busca a versão atual com `fetchLatestBaileysVersion()` ao conectar (cache 6h, timeout 8s,
+  fallback para a do Baileys; `WA_VERSION="2,3000,1056491763"` fixa à mão). Em 405/428 o cache da versão é descartado.
+  Reconexão automática: 1ª queda reconecta direto; as seguintes com espera crescente (2s…60s). Falha antes do socket existir
+  (banco/credencial) volta o status para `disconnected` em vez de ficar preso em `connecting`. `GET /whatsapp/status` agora
+  devolve `erro` (motivo da última queda) para diagnóstico.
+- Se voltar a acontecer: ver o log do Render (`conexão fechada (statusCode=...)`) e o campo `erro` do status; 405 = versão,
+  401 = sessão deslogada (escanear QR de novo).
+
+### Frontend
+- `src/lib/usePolling.ts`: polling auto-agendado (não empilha chamadas), pausa com a aba escondida e retoma ao voltar.
+- `disparos.tsx` (progresso do lote): só o `/progresso` (leve) a cada tick; lote + itens só quando os números mudam; 3s rodando,
+  10s pausado/agendado, para quando conclui (recomeça se o status do lote mudar).
+- `historico.tsx`: mesmo hook (5s só com lote em andamento).
+- `app-state.tsx` (status do WhatsApp): 3s só com QR/conectando; estável = 12s; pausa com aba escondida; backoff mantido.
+- `api.js`: `options.headers` agora MESCLA (antes substituía e perdia o `Authorization`); timeout 90s (300s em upload/importação),
+  mensagem clara em vez de "carregando" infinito.
+- Não alterado de propósito: a carga da carteira inteira de clientes em `app-state` (decisão documentada acima).
+
+### Testes
+- Backend: `node --test $(find src -name "*.test.js")` → 137 testes passando (novos: `cacheCurto`, `consultasAgregadas`,
+  upsert repetido não regrava, `/anexo/checar`). O helper `servidor()` de `ennychat.rotas.test.js` limpa os caches de processo.
+- Front: `vite build` ok; `tsc` com os mesmos 9 erros que já existiam (nenhum novo).
