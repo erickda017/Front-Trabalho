@@ -1718,3 +1718,30 @@ inteiras, `/lote` fazia consultas por item e o PDF subia inteiro mesmo já conhe
 - Backend: `node --test $(find src -name "*.test.js")` → 137 testes passando (novos: `cacheCurto`, `consultasAgregadas`,
   upsert repetido não regrava, `/anexo/checar`). O helper `servidor()` de `ennychat.rotas.test.js` limpa os caches de processo.
 - Front: `vite build` ok; `tsc` com os mesmos 9 erros que já existiam (nenhum novo).
+
+### Disparo sem pré-cadastro: lista crua, números e planilha cadastram quem falta — 2026-12
+Pedido do operador: ao colar a lista crua em "Novo disparo" o cliente NÃO precisa estar cadastrado antes — ele só precisa receber o
+disparo, e se não existe é cadastrado na hora ("é a mesma lista que uso para subir os clientes"). Vale para lista crua, números e planilha.
+**Isto substitui duas decisões antigas**: "Colar lista" não é mais "sem efeito colateral" e "Colar números" não gera mais itens avulsos
+(`cliente_id = null`) — agora cria clientes reais.
+- **Núcleo**: `Backend-Trabalho/src/lib/cadastroEmLote.js` → `cadastrarOuLocalizar({ supabase, usuarioId, itens, existentes, variantes })`.
+  Regra de duplicata igual à importação (mesmo telefone OU mesmo contrato = já existe), mas em vez de só pular, devolve o id do
+  cadastro existente. `variantes: true` também trata como igual o telefone com/sem o 9º dígito. Insere em lotes de 100 com
+  fallback linha a linha; 23505 (concorrência) vira "localiza o existente". Grava sempre `campanha = 'cobranca'` (nunca Ativação Chip).
+- **Colar lista**: `POST /clientes/identificar-lista` com `cadastrar_novos: true` → o que não casou por nome/contrato é cadastrado com
+  os dados da própria lista (nome, telefone(s), contrato, valor, prazo, FPD/SPD); telefone que já existe em outro cadastro reutiliza
+  esse cadastro. Resposta ganhou `cadastrados`, `erros_cadastro` e `novo: true` nos itens. Bloco sem telefone não dá para cadastrar
+  (continua em `nao_encontrados`). Sem a flag o endpoint continua sem efeito colateral.
+- **Colar números**: novo `POST /clientes/resolver-telefones { telefones }` → localiza (por telefone, com/sem 9) ou cadastra cada
+  número com nome provisório `Cliente (11) 99999-9999` (corrigir depois na tela Clientes). Busca só os telefones da lista (não
+  baixa a carteira). Devolve `itens[{cliente_id, ...}]`; a tela adiciona ao lote como qualquer seleção de clientes.
+- **Planilha**: já cadastrava; agora manda todas as linhas para `POST /clientes/importar-lista`, que devolveu a ganhar `clientes[]`
+  (id de cada linha, novo ou já cadastrado) — sem recarregar a carteira inteira e sem depender da lista local (que podia estar velha).
+- **Front** (`routes/disparos.tsx`): removido o modo "números avulsos" (estado `telefonesAvulsos`, aviso de variáveis vazias, bloqueio
+  de "só Pix"); as três entradas só somam `cliente_id` ao `selecionados`. Como são clientes de verdade, `{{nome}}`/`{{valor}}`… funcionam
+  (nome provisório para quem entrou só pelo número) e a elegibilidade/bloqueio por tag-status (Pago/Cancelado/Fraude) agora vale também para números.
+- **Atenção ao modo**: o modo padrão da tela é "livre" (não exige PDF/Pix) — recomendado para esses clientes recém-cadastrados, que
+  ainda não têm PDF. Em "com PDF"/"só Pix" quem não tem PDF/Pix fica de fora e aparece em "fora do disparo", como sempre.
+- `POST /envios` com `telefones` (avulsos, sem cliente) continua existindo na API, mas a tela não usa mais.
+- Testes: `src/routes/clientes.disparoLista.test.js` (lista nova/existente/telefone em outro cadastro, números com/sem 9º dígito,
+  idempotência, importar-lista devolvendo ids).

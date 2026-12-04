@@ -271,7 +271,15 @@ declare module "@/api" {
       >;
       uploadPdf: (id: string, file: File, dadosPixPrecalculado?: DadosPix | null) => Promise<Cliente>;
       converterLista: (texto: string) => Promise<{ itens: ItemConvertido[]; avisos: string[]; total: number }>;
-      importarLista: (itens: ItemConvertido[]) => Promise<{ criados: number; ja_existiam: number; ja_existiam_amostra: { nome: string; motivo: string }[]; erros: unknown[]; total: number }>;
+      importarLista: (itens: ItemConvertido[]) => Promise<{
+        criados: number;
+        ja_existiam: number;
+        ja_existiam_amostra: { nome: string; motivo: string }[];
+        erros: unknown[];
+        total: number;
+        /** [2026-12] Um por linha enviada, na mesma ordem: id do cliente (novo OU já cadastrado); null se a linha falhou. */
+        clientes: { telefone: string | null; cliente_id: string | null; criado: boolean }[];
+      }>;
       importarPagos: (texto: string) => Promise<{
         tag: { id: string; nome: string; cor: string; permite_disparo: boolean };
         total_colados: number;
@@ -284,7 +292,16 @@ declare module "@/api" {
         ambiguos: { nome_colado: string; candidatos: number }[];
         sugestoes_spd: SugestaoSpd[];
       }>;
-      identificarLista: (texto: string) => Promise<{
+      resolverTelefones: (telefones: string[]) => Promise<{
+        itens: { cliente_id: string; telefone: string; nome: string; criado: boolean }[];
+        criados: number;
+        existentes: number;
+        invalidos: string[];
+        total_invalidos: number;
+        repetidos: number;
+        erros: { telefone: string | null; erro: string }[];
+      }>;
+      identificarLista: (texto: string, opcoes?: { cadastrarNovos?: boolean }) => Promise<{
         total_colados: number;
         encontrados: {
           nome_colado: string;
@@ -297,8 +314,13 @@ declare module "@/api" {
            *  perto de marcar o cliente errado como pago). Este campo só marca
            *  quais entradas vieram desse jeito, pra UI poder avisar. */
           ambiguo?: boolean;
+          /** [2026-12] Não estava cadastrado: foi cadastrado agora (`cadastrarNovos`). */
+          novo?: boolean;
         }[];
         nao_encontrados: string[];
+        /** [2026-12] Quantos clientes novos foram cadastrados a partir da lista colada. */
+        cadastrados?: number;
+        erros_cadastro?: { nome: string; erro: string }[];
         /** Resumo informativo de quais nomes bateram com 2+ cadastros -- os
          *  candidatos já estão todos em `encontrados` (ver `ambiguo` acima),
          *  isto aqui não é mais uma exclusão. */
