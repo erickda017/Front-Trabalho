@@ -25,5 +25,9 @@
 `camposBoleto.check.ts` (OCR local sem Worker; caso Sônia; não sobrescreve; motivos; modos), `motivoLeitura.check.ts`, backend `pixPersistencia.test.js`;
 OCR com arquivos do próprio site validado em Chromium (worker + core + modelo, 0 requisições a CDN).
 
-## Fase 2 (não feita)
-Medir com PDFs reais; desligar o Worker; 2–3 leitores OCR em paralelo; ler valor/linha digitável localmente (com consenso estrito).
+## Fase 2 (feita, 2026-12)
+Medida com 21 PDFs reais (4 em `testes/pdfs` + um zip de 17): Código 21/21, vencimento 21/21, valor 16/21, **0 errados**; ~2 s/PDF; 17 PDFs em ~22 s com 2 leitores em paralelo.
+- Worker **desligado por padrão** (`VITE_WORKER_MODO`: `desligado` | `reserva` | `complemento`).
+- OCR em **paralelo**: pool de leitores (`AmbienteOcr.maxParalelo`; 2 com 4+ núcleos, senão 1). Um PDF usa um leitor do começo ao fim.
+- **Valor** lido localmente (palavra abaixo do rótulo confirmada; ou caixa lida 3x com consenso). Linha digitável **não** é lida (só é guardada, nunca usada).
+- **CPF não é lido**: o OCR confunde `7` com `1` e a releitura repete o erro (1 CPF errado em 17) -- CPF errado guardado é pior que nenhum.
