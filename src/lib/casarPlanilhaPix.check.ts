@@ -2,7 +2,7 @@
 //   node --experimental-strip-types src/lib/casarPlanilhaPix.check.ts
 import * as XLSX from "xlsx";
 import assert from "node:assert/strict";
-import { chaveOs, cpfBate, nomeBate, preencherPixNoWorkbook } from "./casarPlanilhaPix.ts";
+import { chaveOs, cpfBate, mesAnteriorIso, nomeBate, preencherPixNoWorkbook } from "./casarPlanilhaPix.ts";
 
 assert.equal(chaveOs("010/022067040"), "22067040");
 assert.equal(chaveOs("22067040"), "22067040");
@@ -305,4 +305,35 @@ assert.equal(r10.detalhes.find((d) => d.linha === 10)?.status, "preenchida");
 assert.equal(r10.detalhes.find((d) => d.linha === 5)?.status, "ocupada");
 assert.equal(r10.preenchidas, 2);
 assert.equal(r10.linhas, 7);
+
+// ---- [2026-12] Linha SPD: a fatura em cobrança é a do mês anterior ao vencimento da planilha; PDF sem vencimento lido ----
+assert.equal(mesAnteriorIso("2026-11-10"), "2026-10-10");
+assert.equal(mesAnteriorIso("2026-01-31"), "2025-12-31");
+assert.equal(mesAnteriorIso("2026-03-31"), "2026-02-28", "dia 31 vira o último dia do mês anterior");
+const wb11 = XLSX.utils.book_new();
+const ws11 = XLSX.utils.aoa_to_sheet([
+  ["NR_CONTRATO", "CPF", "DAT_VENCIMENTO2", "SAFRA", "PIX"],
+  ["100", "11111111111", "10/11/2026", "SPD", ""], // PDF do mês anterior: casa (SPD)
+  ["101", "22222222222", "10/11/2026", "FPD", ""], // FPD: mês anterior NÃO casa
+  ["102", "33333333333", "10/11/2026", "SPD", ""], // exato tem prioridade sobre o mês anterior
+  ["103", "44444444444", "10/11/2026", "SPD", ""], // PDF sem vencimento lido + CPF bate
+  ["104", "55555555555", "10/11/2026", "SPD", ""], // PDF sem vencimento lido, sem nada que confirme: não casa
+]);
+XLSX.utils.book_append_sheet(wb11, ws11, "SPD");
+const r11 = preencherPixNoWorkbook(wb11, [
+  { arquivo: "a.pdf", nome: null, codigo: "100", vencimento: "10/10/2026", pix_code: "00020101ANT" },
+  { arquivo: "b.pdf", nome: null, codigo: "101", vencimento: "10/10/2026", pix_code: "00020101FPD" },
+  { arquivo: "c1.pdf", nome: null, codigo: "102", vencimento: "10/10/2026", pix_code: "00020101C-ANT" },
+  { arquivo: "c2.pdf", nome: null, codigo: "102", vencimento: "10/11/2026", pix_code: "00020101C-EXATO" },
+  { arquivo: "d.pdf", nome: null, codigo: "103", vencimento: null, pix_code: "00020101D", cpf: "***.444.444-**" },
+  { arquivo: "e.pdf", nome: null, codigo: "104", vencimento: null, pix_code: "00020101E" },
+]);
+assert.equal(ws11["E2"]?.v, "00020101ANT");
+assert.ok(!ws11["E3"]?.v, "FPD não usa o mês anterior");
+assert.equal(ws11["E4"]?.v, "00020101C-EXATO");
+assert.equal(ws11["E5"]?.v, "00020101D");
+assert.ok(!ws11["E6"]?.v);
+assert.match(r11.detalhes.find((d) => d.linha === 2)!.motivo, /SPD: fatura do mês anterior/);
+assert.match(r11.detalhes.find((d) => d.linha === 5)!.motivo, /vencimento do PDF não lido/);
+assert.equal(r11.preenchidas, 3);
 console.log("casarPlanilhaPix: ok");

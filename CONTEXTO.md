@@ -1782,3 +1782,15 @@ sobrescritas), mas 210 linhas ficaram sem processar e o relatório trouxe OS inv
 - **Reimplantar o Apps Script de novo** (nova versão) para valer no botão.
 - Leitura do relatório de 474 linhas: PGT CLARO — todas as 225 linhas batem com a planilha (linha/OS/vencimento); 71 preenchidas só por OS + vencimento (as extrações ainda
   não têm CPF); 33 "OS bate, vencimento não" = 25 PDFs de mês anterior + 15 PDFs sem vencimento lido (reenviar em /pix para ganhar vencimento/CPF).
+
+### Planilha de Pix: linha SPD aceita a fatura do mês anterior; PDF sem vencimento lido casa por nome/CPF — 2026-12
+Relato: "mesmo colocando a capa da fatura correta, não casa". No relatório CSV, as linhas "OS bate, vencimento não" da aba PGT CLARO eram **todas SPD** e o
+vencimento do PDF estava **exatamente 31 dias antes** do da planilha (PDF 10/10, planilha `DAT_VENCIMENTO2` 10/11) — 26 de 26. A fatura que o operador sobe para uma
+linha SPD é a do mês anterior ao vencimento da coluna; a regra antiga exigia vencimento igual e deixava de fora.
+- **Regra** (`casarPlanilhaPix.ts` e `PixPlanilha.gs`, iguais), só quando NENHUM PDF da OS tem o vencimento exato: (a) linha cuja coluna **SAFRA** = `SPD` aceita o PDF com
+  vencimento = o da planilha **menos 1 mês** (`mesAnteriorIso`; dia 31 vira o último dia do mês anterior); (b) PDF **sem vencimento lido** casa se o **nome ou o CPF** batem.
+  O exato sempre tem prioridade; linha FPD nunca usa o mês anterior; PDF sem vencimento e sem nada que confirme continua não casando. Pix distintos continuam sendo ambíguos.
+- O relatório mostra o critério usado: `OS + vencimento (SPD: fatura do mês anterior ao vencimento da planilha)` / `(vencimento do PDF não lido)` — dá para auditar.
+- Simulação com a planilha real e os PDFs do relatório: 24 das 25 linhas SPD passam a casar (1 fica ambígua: 2 PDFs de Pix diferentes); 7 PDFs sem vencimento lido seguem
+  pendentes (a aba PGT CLARO não tem nome e as extrações antigas não têm CPF — reenviar em /pix grava o CPF).
+- Se o mês anterior for indesejado para alguma linha SPD, é só subir a fatura de vencimento exato (tem prioridade). Reimplantar o Apps Script.
