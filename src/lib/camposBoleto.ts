@@ -16,7 +16,7 @@
 //
 // Separado de pixWorkerClient.ts (que só liga isto ao navegador) pra poder ser testado em Node -- ver camposBoleto.check.ts.
 import { extrairCamposPorTexto } from "./textoCabecalhoPdf.ts";
-import { lerCabecalhoPorOcr, type AmbienteOcr, type CamposOcrLocal } from "./ocrLocal.ts";
+import { codigoPlausivel, lerCabecalhoPorOcr, type AmbienteOcr, type CamposOcrLocal } from "./ocrLocal.ts";
 
 export type CamposBoleto = {
   pixCopiaColaTexto: string | null;
@@ -92,6 +92,14 @@ export type ResultadoCampos = {
   motivo: string | null;
 };
 
+// "DD/MM/AAAA" com data de verdade (rejeita "XX/XX/XXXX" do folheto e leituras impossíveis como 45/13/2026).
+export function vencimentoPlausivel(v: string | null | undefined): boolean {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(v ?? ""));
+  if (!m) return false;
+  const [d, mes, a] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return d >= 1 && d <= 31 && mes >= 1 && mes <= 12 && a >= 2000 && a <= 2100;
+}
+
 const faltaEssencial = (c: CamposBoleto) => !c.codigo || !c.vencimento;
 
 export function motivoDaLeitura(
@@ -120,6 +128,9 @@ export async function extrairCamposDoBoleto(
   const absorver = (extra: Partial<CamposBoleto> | null | undefined, fonte: FonteCampo) => {
     if (!extra) return;
     for (const k of Object.keys(campos) as (keyof CamposBoleto)[]) {
+      // Valor-exemplo do folheto da página 1 ("000/000000000", "XX/XX/XXXX") nunca é Código/vencimento de verdade.
+      if (k === "codigo" && extra.codigo && !codigoPlausivel(extra.codigo)) continue;
+      if (k === "vencimento" && extra.vencimento && !vencimentoPlausivel(extra.vencimento)) continue;
       if (!campos[k] && extra[k]) {
         campos[k] = extra[k] as never;
         fontes[k] ??= fonte;

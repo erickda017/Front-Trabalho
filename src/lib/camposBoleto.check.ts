@@ -147,6 +147,20 @@ const naoDevia = async () => {
   assert.equal(comp.campos?.vencimento, "10/11/2026", "vencimento lido localmente não é trocado");
 }
 
+// 9. Folheto da página 1 com valores-EXEMPLO: Código "000/000000000" e vencimento "XX/XX/XXXX" nunca contam como lidos.
+{
+  const r = await extrairCamposDoBoleto(docFalso(1), "h.pdf", {
+    chamarWorker: async () => ok("000/000000000", "XX/XX/XXXX"),
+    ambienteOcr: async () => ({}) as any,
+    lerCabecalhoOcr: async () => ({ codigo: "000/000000000", vencimento: "10/11/2026", nome: null, cpf: "29349758865" }),
+    esperar: async () => {},
+  });
+  assert.equal(r.campos?.codigo, null);
+  assert.equal(r.campos?.vencimento, "10/11/2026");
+  assert.equal(r.campos?.cpf, "29349758865");
+  assert.equal(r.motivo, "codigo_nao_lido;worker_falhou".replace(";worker_falhou", ""));
+}
+
 // motivoDaLeitura direto
 assert.equal(motivoDaLeitura({ codigo: "1", vencimento: "x" } as any, { ocrIndisponivel: false, workerFalhou: true }), null);
 assert.equal(motivoDaLeitura({ codigo: null, vencimento: "x" } as any, { ocrIndisponivel: false, workerFalhou: false }), "codigo_nao_lido");
