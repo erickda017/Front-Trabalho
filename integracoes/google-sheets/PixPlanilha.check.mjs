@@ -238,4 +238,16 @@ const post = (ctx, corpo) => ctx.doPost({ postData: { contents: JSON.stringify({
   assert.ok(!g[5][4]);
   assert.equal(r.resumo.preenchidas, 3, JSON.stringify(r.resumo));
 }
+// [2026-12] DICA no relatório.
+{
+  const { ctx } = carregar({ Dicas: [["OS", "CLIENTE", "VENCIMENTO", "PIX"], ["22067040", "MARIA SOUZA LIMA", "10/11/2026", ""], ["777", "ANA CLARA", "10/11/2026", ""]] });
+  const r = post(ctx, { acao: "aba", nome: "Dicas", extracoes: [
+    { codigo: "010/022067041", vencimento: "10/11/2026", nome: "MARIA SOUZA LIMA", arquivo: "MARIA SOUZA LIMA.pdf", pix_code: "000201M" },
+    { codigo: null, vencimento: null, nome: null, arquivo: "ANA CLARA.pdf", pix_code: "000201A" },
+  ] });
+  assert.equal(r.resumo.preenchidas, 0);
+  const d = r.resumo.detalhes;
+  assert.match(d[0].motivo, /DICA: PDF "MARIA SOUZA LIMA.pdf" \(Código lido: 22067041, vencimento lido: 2026-11-10\)/);
+  assert.match(d[1].motivo, /Código lido: não lido/);
+}
 console.log("PixPlanilha: ok");

@@ -37,7 +37,7 @@ import { useAppState } from "@/lib/app-state";
 import type { PixExtracao, PixExtracaoStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { formatarDataHoraAbsoluta } from "@/lib/format";
-import { paraIsoDataHora } from "@/lib/dataBr";
+import { paraBr, paraIsoDataHora } from "@/lib/dataBr";
 
 function normalizarBusca(v: unknown): string {
   return String(v ?? "")
@@ -903,6 +903,17 @@ function Pix() {
                               {e.arquivo}
                             </span>
                           </span>
+                          {/* [2026-12] O que foi LIDO do PDF e casa a linha da planilha. Sem Código, a planilha não encontra este PDF. */}
+                          {e.pix_code && (
+                            <p
+                              className={`mt-0.5 text-[11px] ${e.codigo && e.vencimento ? "text-subtle" : "text-warning"}`}
+                              title="Código (OS) e vencimento lidos do PDF -- é com eles que a planilha casa este Pix"
+                            >
+                              Código: {e.codigo ? e.codigo.replace(/^.*\//, "").replace(/^0+/, "") : "não lido"}
+                              {" · "}Venc.: {e.vencimento ? paraBr(e.vencimento) || e.vencimento : "não lido"}
+                              {!e.codigo && " — não vai casar na planilha"}
+                            </p>
+                          )}
                         </td>
                         <td className="td-cell">
                           <span className="block truncate" title={e.cliente_nome ?? undefined}>

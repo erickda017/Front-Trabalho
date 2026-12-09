@@ -191,6 +191,34 @@ export function preencherPixNoWorkbook(
     escritas: [],
   };
 
+  // [2026-12] DICAS no relatório: quando uma linha não casa, procura PDFs extraídos com o MESMO NOME (ou CPF) mas com Código/vencimento
+  // diferentes ou não lidos -- é a causa mais comum de "subi o PDF certo e não casou" (Código lido errado/ausente, vencimento
+  // não lido, PDF de outra fatura com o mesmo nome). Só explica; nunca casa por conta própria.
+  const palavras = (v: unknown) => normalizar(v).split(" ").filter(Boolean);
+  const bate = (a: string[], b: string[]) => {
+    const [c, l] = b.length < a.length ? [b, a] : [a, b];
+    return c.length >= 2 && c.every((p) => l.includes(p));
+  };
+  const indiceDicas = extracoes.map((e) => ({ e, nome: palavras(e.nome), arq: palavras(e.arquivo) }));
+  const dicas = (os: string, nome: unknown, cpf: unknown): string => {
+    const alvo = nome ? palavras(nome) : [];
+    const doc = soDigitos(cpf);
+    if (alvo.length < 2 && doc.length < 6) return "";
+    const achados = indiceDicas
+      .filter(
+        (x) =>
+          chaveOs(x.e.codigo) !== os &&
+          ((alvo.length >= 2 && (bate(alvo, x.nome) || bate(alvo, x.arq))) || (doc.length >= 6 && cpfBate(doc, x.e.cpf))),
+      )
+      .slice(0, 3);
+    if (!achados.length) return "";
+    const texto = achados.map(
+      (x) =>
+        `PDF "${x.e.arquivo || x.e.nome || "?"}" (Código lido: ${chaveOs(x.e.codigo) || "não lido"}, vencimento lido: ${paraIso(x.e.vencimento) || "não lido"})`,
+    );
+    return ` | DICA: ${texto.join("; ")} -- mas a OS da planilha é ${os}: confira se o Código/vencimento lidos do PDF estão certos`;
+  };
+
   // OS -> extrações (na ordem recebida: mais recente primeiro).
   const porOs = new Map<string, ExtracaoPix[]>();
   for (const e of extracoes) {
@@ -362,7 +390,7 @@ export function preencherPixNoWorkbook(
         const candidatas = porOs.get(os);
         if (!candidatas) {
           resumo.semExtracao++;
-          detalhe("sem_extracao", 'nenhum PDF extraído com essa OS no "Código"');
+          detalhe("sem_extracao", 'nenhum PDF extraído com essa OS no "Código"' + dicas(os, nome, cpfPlanilha));
           continue;
         }
 
