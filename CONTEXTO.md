@@ -1837,3 +1837,17 @@ explicativo** e a fatura de verdade começa na página 2):
   Para novos casos: pôr o PDF na pasta e o valor conferido em `esperado.json`.
 - **Privacidade**: esses PDFs têm nome, endereço e CPF de clientes reais e estão no repositório (em `testes/pdfs/`). Se o repositório for público ou compartilhado, trocar por PDFs anonimizados e
   apagar do histórico.
+
+#### Leitura própria — Fase 2 — 2026-12
+Medido com **21 PDFs reais** (4 de `testes/pdfs/` + 17 de um zip de teste; todos Claro impressos do navegador, imagem pura; conferidos a olho): **Código 21/21, vencimento 21/21, valor 16/21, 0 errados**, ~2 s/PDF.
+- **Worker externo DESLIGADO por padrão** (`VITE_WORKER_MODO` = `desligado` | `reserva` | `complemento`; antes `reserva`). Se o OCR local não carregar, a tela mostra "o leitor do navegador não carregou"
+  (para voltar ao Worker como reserva: `VITE_WORKER_MODO=reserva` na Vercel).
+- **OCR em paralelo**: `ocrLocal.ts` tem um pool de leitores (`AmbienteOcr.maxParalelo`; o navegador usa 2 com 4+ núcleos, senão 1; cada leitor = 2 workers do Tesseract ≈ 200MB). Um PDF usa um leitor do começo ao fim
+  (o worker "geral" troca de modo no meio do PDF). 17 PDFs: ~38 s sequencial → ~22 s com 2.
+- **Valor** agora é lido localmente (`{{valor}}` das mensagens): palavra abaixo do rótulo "Valor" confirmada relendo a caixa; se o OCR geral nem lista o número (letra grande/negrito), lê a caixa abaixo do rótulo 3x
+  (só dígitos, "," e ".") e exige ≥ 2 iguais. Quando não lê (5 de 21), o campo fica vazio e a mensagem usa o valor do cadastro. **Linha digitável não é lida** (só é guardada no cliente, nunca usada em mensagem).
+- **CPF NÃO é lido pelo OCR**: nos 17 PDFs o OCR trocou `7` por `1` num CPF e a releitura repetiu o mesmo erro (erro sistemático da fonte). Um CPF errado guardado é pior que nenhum; o casamento da planilha
+  não precisa dele (OS + vencimento exatos). (A leitura pelo texto embutido do PDF, para PDFs digitais, continua existindo.)
+- Script: `node --experimental-strip-types scripts/validar-leitura-pdfs.ts <pasta|zip> --paralelo=2` (confere Código/vencimento/valor; sai com erro se algo sair ERRADO ou faltar Código/vencimento).
+- **Dados pessoais**: o zip de 17 PDFs (`teste[.zip` na raiz, enviado ao repositório pelo dono) e `testes/pdfs/` têm nome/endereço/CPF de clientes reais. Os valores esperados do zip NÃO foram commitados.
+  Recomendado: anonimizar ou tirar esses PDFs do repositório e do histórico.

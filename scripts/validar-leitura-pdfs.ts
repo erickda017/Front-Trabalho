@@ -1,13 +1,18 @@
-// Valida a leitura do cabeçalho (Código + vencimento) com PDFs REAIS, usando o MESMO pipeline do navegador (camposBoleto + OCR local)
-// em Node, SEM o Worker externo. Compara com `esperado.json` da pasta (valores conferidos a olho nos PDFs).
+// Valida a leitura do cabeçalho (Código, vencimento, valor) com PDFs REAIS, usando o MESMO pipeline do navegador (camposBoleto +
+// OCR local) em Node, SEM o Worker externo. Compara com os valores esperados (conferidos a olho nos PDFs).
 //
-//   node --experimental-strip-types scripts/validar-leitura-pdfs.ts [pasta] [--so-pdf=trecho]
+//   node --experimental-strip-types scripts/validar-leitura-pdfs.ts [pasta | arquivo.zip] [--paralelo=N] [--so=trecho]
 //
-// Padrão: testes/pdfs. Precisa de pdfjs-dist (build legacy) e @napi-rs/canvas: usa os do backend (Backend-Trabalho/node_modules,
-// ou BACKEND_NODE_MODULES). Sai com código 1 se algum PDF sair ERRADO (pior que não ler) ou faltando.
+// - Pasta (padrão: testes/pdfs): PDFs + `esperado.json` na mesma pasta.
+// - Zip: PDFs dentro do zip + `<nome-do-zip>.esperado.json` ao lado (zips com PDFs de clientes reais ficam FORA do git).
+// - `esperado.json`: { "arquivo.pdf": { "codigo": "003/423559348", "vencimento": "10/11/2026", "valor": "58,25" } }
+// - `--paralelo=N`: quantos PDFs são lidos ao mesmo tempo (o navegador usa 2). Padrão 1.
+// Precisa de pdfjs-dist (build legacy) e @napi-rs/canvas: usa os do backend (Backend-Trabalho/node_modules, ou BACKEND_NODE_MODULES).
+// Sai com código 1 se algum campo sair ERRADO (pior que não ler) ou se Código/vencimento faltarem (valor não lido é só aviso).
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import JSZip from "jszip";
 import { createWorker, PSM } from "tesseract.js";
 import { extrairCamposDoBoleto } from "../src/lib/camposBoleto.ts";
 import { encerrarOcrLocal } from "../src/lib/ocrLocal.ts";
@@ -15,8 +20,9 @@ import { encerrarOcrLocal } from "../src/lib/ocrLocal.ts";
 const aqui = dirname(fileURLToPath(import.meta.url));
 const raiz = resolve(aqui, "..");
 const args = process.argv.slice(2);
-const pasta = resolve(args.find((a) => !a.startsWith("--")) ?? join(raiz, "testes", "pdfs"));
-const filtro = args.find((a) => a.startsWith("--so-pdf="))?.slice(9);
+const alvo = resolve(args.find((a) => !a.startsWith("--")) ?? join(raiz, "testes", "pdfs"));
+const filtro = args.find((a) => a.startsWith("--so="))?.slice(5);
+const paralelo = Math.max(1, Number(args.find((a) => a.startsWith("--paralelo="))?.slice(11) ?? 1));
 const nm = process.env["BACKEND_NODE_MODULES"] ?? resolve(raiz, "..", "Backend-Trabalho", "node_modules");
 if (!existsSync(nm)) throw new Error(`node_modules do backend não encontrado em ${nm} (defina BACKEND_NODE_MODULES)`);
 
@@ -42,26 +48,57 @@ const ambiente = async () => ({
   criarWorkerTesseract: () =>
     createWorker("por", 1, { langPath: join(raiz, "public", "tesseract", "lang"), cachePath: join(raiz, "node_modules", ".cache", "tesseract"), logger: () => {} }),
   PSM: { AUTO: PSM.AUTO, SPARSE_TEXT: PSM.SPARSE_TEXT, SINGLE_LINE: PSM.SINGLE_LINE },
+  maxParalelo: paralelo,
 });
 
-const esperadoPath = join(pasta, "esperado.json");
-const esperado: Record<string, { codigo?: string; vencimento?: string }> = existsSync(esperadoPath) ? JSON.parse(readFileSync(esperadoPath, "utf8")) : {};
-const arquivos = readdirSync(pasta).filter((f) => f.toLowerCase().endsWith(".pdf") && (!filtro || f.includes(filtro)));
-
-let certos = 0, errados = 0, faltando = 0;
-for (const f of arquivos) {
-  const t0 = Date.now();
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(readFileSync(join(pasta, f))), canvasFactory: fabrica, useSystemFonts: true, isEvalSupported: false }).promise;
-  const r = await extrairCamposDoBoleto(doc, f, { chamarWorker: async () => null, ambienteOcr: ambiente as any, modoWorker: "desligado" });
-  await doc.destroy();
-  const esp = esperado[f];
-  const c = r.campos?.codigo ?? null;
-  const v = r.campos?.vencimento ?? null;
-  const confere = (lido: string | null, ok?: string) => (!ok ? "?" : lido === ok ? "ok" : lido ? "ERRADO" : "faltou");
-  const sc = confere(c, esp?.codigo), sv = confere(v, esp?.vencimento);
-  for (const s of [sc, sv]) s === "ok" ? certos++ : s === "ERRADO" ? errados++ : s === "faltou" ? faltando++ : 0;
-  console.log(`${f.padEnd(36)} código ${String(c).padEnd(14)} [${sc}]  venc ${String(v).padEnd(11)} [${sv}]  cpf ${r.campos?.cpf ?? "—"}  ${((Date.now() - t0) / 1000).toFixed(1)}s${r.motivo ? `  (${r.motivo})` : ""}`);
+type Esperado = Record<string, { codigo?: string; vencimento?: string; valor?: string }>;
+let pdfs: Array<{ nome: string; bytes: Uint8Array }> = [];
+let esperado: Esperado = {};
+if (alvo.toLowerCase().endsWith(".zip")) {
+  const zip = await JSZip.loadAsync(readFileSync(alvo));
+  for (const [caminho, entrada] of Object.entries(zip.files)) {
+    if (entrada.dir || !caminho.toLowerCase().endsWith(".pdf") || caminho.includes("__MACOSX")) continue;
+    pdfs.push({ nome: basename(caminho), bytes: new Uint8Array(await entrada.async("uint8array")) });
+  }
+  const ep = alvo.replace(/\.zip$/i, ".esperado.json");
+  if (existsSync(ep)) esperado = JSON.parse(readFileSync(ep, "utf8"));
+} else {
+  for (const f of readdirSync(alvo).filter((x) => x.toLowerCase().endsWith(".pdf"))) pdfs.push({ nome: f, bytes: new Uint8Array(readFileSync(join(alvo, f))) });
+  const ep = join(alvo, "esperado.json");
+  if (existsSync(ep)) esperado = JSON.parse(readFileSync(ep, "utf8"));
 }
+pdfs = pdfs.filter((p) => !filtro || p.nome.includes(filtro)).sort((a, b) => a.nome.localeCompare(b.nome));
+
+const CAMPOS = ["codigo", "vencimento", "valor"] as const;
+const placar = { ok: 0, ERRADO: 0, faltou: 0 };
+let essencialFaltou = 0; // Código/vencimento não lidos (valor não lido é só aviso: a mensagem usa o valor do cadastro)
+const linhas: string[] = new Array(pdfs.length).fill("");
+const marca = (lido: string | null, ok?: string) => (ok === undefined ? "?" : lido === ok ? "ok" : lido ? "ERRADO" : "faltou");
+
+async function ler(i: number) {
+  const { nome, bytes } = pdfs[i]!;
+  const t0 = Date.now();
+  const doc = await pdfjs.getDocument({ data: bytes.slice(), canvasFactory: fabrica, useSystemFonts: true, isEvalSupported: false }).promise;
+  const r = await extrairCamposDoBoleto(doc, nome, { chamarWorker: async () => null, ambienteOcr: ambiente as any, modoWorker: "desligado" });
+  await doc.destroy();
+  const lido = { codigo: r.campos?.codigo ?? null, vencimento: r.campos?.vencimento ?? null, valor: r.campos?.valor ?? null };
+  const esp = esperado[nome];
+  const partes = CAMPOS.map((c) => {
+    const m = marca(lido[c], esp?.[c]);
+    if (m === "ok" || m === "ERRADO" || m === "faltou") placar[m]++;
+    if (m === "faltou" && c !== "valor") essencialFaltou++;
+    return `${c}=${lido[c] ?? "—"}[${m}]`;
+  });
+  linhas[i] = `${nome.slice(0, 36).padEnd(36)} ${partes.join("  ")}  ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+}
+
+(globalThis as any).__OCR_DEBUG__ = !!process.env['OCR_DEBUG'];
+const inicio = Date.now();
+let proximo = 0;
+await Promise.all(Array.from({ length: Math.min(paralelo, pdfs.length) }, async () => {
+  while (proximo < pdfs.length) await ler(proximo++);
+}));
 await encerrarOcrLocal();
-console.log(`\n${arquivos.length} PDF(s): ${certos} campos certos, ${errados} ERRADOS, ${faltando} não lidos`);
-process.exit(errados || faltando ? 1 : 0);
+console.log(linhas.join("\n"));
+console.log(`\n${pdfs.length} PDF(s) em ${((Date.now() - inicio) / 1000).toFixed(1)}s (paralelo=${paralelo}): ${placar.ok} campos certos, ${placar.ERRADO} ERRADOS, ${placar.faltou} não lidos`);
+process.exit(placar.ERRADO || essencialFaltou ? 1 : 0);

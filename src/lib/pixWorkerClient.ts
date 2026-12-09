@@ -30,9 +30,13 @@ const WORKER_URL =
   (import.meta.env["VITE_WORKER_URL"] as string | undefined) ||
   "https://processo-de-pdf.erickramiro2010.workers.dev";
 
-// [2026-12] Papel do Worker externo (OCR.space): "reserva" (padrão) = só se o OCR local não achar Código/vencimento;
-// "complemento" = também tenta completar valor/linha digitável (que o OCR local não lê); "desligado" = nunca chama.
-const MODO_WORKER = ((import.meta.env["VITE_WORKER_MODO"] as string | undefined) ?? "reserva") as ModoWorker;
+// [2026-12] Papel do Worker externo (OCR.space). PADRÃO: "desligado" -- o OCR local leu 21/21 Códigos e 21/21 vencimentos corretos (e 0 errados) nos PDFs
+// reais de teste, sem depender de serviço externo. "reserva" = chama o Worker só se o OCR local não achar Código/vencimento; "complemento" = também
+// tenta completar a linha digitável (que o OCR local não lê). Defina VITE_WORKER_MODO na Vercel para mudar.
+const MODO_WORKER = ((import.meta.env["VITE_WORKER_MODO"] as string | undefined) ?? "desligado") as ModoWorker;
+
+// PDFs lidos ao mesmo tempo pelo OCR local: cada leitor = 2 workers do Tesseract (~200MB). 2 em máquinas com 4+ núcleos, senão 1.
+const OCR_PARALELO = typeof navigator !== "undefined" && (navigator.hardwareConcurrency ?? 2) >= 4 ? 2 : 1;
 
 // Limite real do Worker/OCR.space (ver worker.js: OCR_SPACE_LIMIT_BYTES).
 const LIMITE_BYTES_WORKER = 1 * 1024 * 1024; // 1MB
@@ -178,6 +182,7 @@ const ambienteOcrNavegador = async (): Promise<AmbienteOcr> => {
       }
     },
     PSM: { AUTO: PSM.AUTO, SPARSE_TEXT: PSM.SPARSE_TEXT, SINGLE_LINE: PSM.SINGLE_LINE },
+    maxParalelo: OCR_PARALELO,
   };
 };
 

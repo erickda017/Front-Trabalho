@@ -33,6 +33,9 @@ export type AmbienteOcr = {
   // Converte o canvas no que o Tesseract aceita (navegador: o próprio canvas).
   paraImagem: (canvas: CanvasLike) => any;
   criarWorkerTesseract: () => Promise<any>; // worker "por" já carregado
+  // [2026-12] Quantos PDFs podem ser lidos AO MESMO TEMPO (cada leitor = 2 workers do Tesseract, ~200MB de memória no navegador).
+  // Padrão 1 (sequencial).
+  maxParalelo?: number;
   PSM: { AUTO: string; SPARSE_TEXT: string; SINGLE_LINE: string };
 };
 
@@ -40,8 +43,8 @@ export type CamposOcrLocal = {
   codigo: string | null;
   vencimento: string | null;
   nome: string | null;
-  /** [2026-12] CPF/CNPJ impresso abaixo do rótulo "CPF/CNPJ" (só dígitos). Só desempata PDFs de mesma OS + vencimento. */
-  cpf?: string | null;
+  /** [2026-12] Valor da fatura ("93,24" / "1.234,56"), lido e CONFIRMADO como o Código. Usado em {{valor}} das mensagens. */
+  valor?: string | null;
 };
 
 const LARGURA_RENDER = 2000;
@@ -92,40 +95,64 @@ export function codigoPlausivel(c: string | null | undefined): boolean {
   return /[1-9]/.test(depois.replace(/\D/g, ""));
 }
 
-let workersPromise: Promise<{ geral: any; digitos: any }> | null = null;
+type ConjuntoOcr = { geral: any; digitos: any };
 
-async function obterWorkers(amb: AmbienteOcr) {
-  workersPromise ??= (async () => {
-    const [geral, digitos] = await Promise.all([
-      amb.criarWorkerTesseract(),
-      amb.criarWorkerTesseract(),
-    ]);
-    // Sem "aprendizado" entre imagens: com ele, o resultado de um PDF
-    // dependia dos PDFs lidos antes (o mesmo boleto lia certo sozinho e
-    // errado no meio do lote).
-    for (const w of [geral, digitos])
-      await w.setParameters({
-        classify_enable_learning: "0",
-        classify_enable_adaptive_matcher: "0",
-      });
-    await digitos.setParameters({
-      tessedit_char_whitelist: "0123456789/",
-      tessedit_pageseg_mode: amb.PSM.SINGLE_LINE,
+// [2026-12] POOL de leitores (cada um = worker "geral" + worker "dígitos"). Um PDF usa UM leitor do começo ao fim (o worker "geral" troca
+// de modo AUTO <-> SPARSE_TEXT no meio de um PDF: dois PDFs no mesmo leitor misturariam as leituras), mas PDFs diferentes podem usar leitores
+// diferentes ao mesmo tempo (`amb.maxParalelo`). Leitores são criados sob demanda e reaproveitados.
+type Slot = { pronto: Promise<ConjuntoOcr>; livre: boolean };
+const slots: Slot[] = [];
+const esperando: Array<() => void> = [];
+
+async function criarConjunto(amb: AmbienteOcr): Promise<ConjuntoOcr> {
+  const [geral, digitos] = await Promise.all([amb.criarWorkerTesseract(), amb.criarWorkerTesseract()]);
+  // Sem "aprendizado" entre imagens: com ele, o resultado de um PDF dependia dos PDFs lidos antes (o mesmo boleto lia certo
+  // sozinho e errado no meio do lote).
+  for (const w of [geral, digitos])
+    await w.setParameters({
+      classify_enable_learning: "0",
+      classify_enable_adaptive_matcher: "0",
     });
-    return { geral, digitos };
-  })().catch((err) => {
-    workersPromise = null; // deixa tentar de novo no próximo PDF
-    throw err;
+  await digitos.setParameters({
+    tessedit_char_whitelist: LISTA_DIGITOS,
+    tessedit_pageseg_mode: amb.PSM.SINGLE_LINE,
   });
-  return workersPromise;
+  return { geral, digitos };
+}
+
+const LISTA_DIGITOS = "0123456789/";
+
+async function comConjunto<T>(amb: AmbienteOcr, usar: (c: ConjuntoOcr) => Promise<T>): Promise<T> {
+  const max = Math.max(1, amb.maxParalelo ?? 1);
+  let slot = slots.find((x) => x.livre);
+  while (!slot) {
+    if (slots.length < max) {
+      slot = { pronto: criarConjunto(amb), livre: true };
+      slot.pronto.catch(() => {
+        const i = slots.indexOf(slot!);
+        if (i >= 0) slots.splice(i, 1); // falhou ao carregar: deixa tentar de novo no próximo PDF
+      });
+      slots.push(slot);
+    } else {
+      await new Promise<void>((ok) => esperando.push(ok));
+      slot = slots.find((x) => x.livre);
+    }
+  }
+  slot.livre = false;
+  try {
+    return await usar(await slot.pronto); // lança se o Tesseract não carregar
+  } finally {
+    slot.livre = true;
+    esperando.shift()?.();
+  }
 }
 
 export async function encerrarOcrLocal() {
-  const p = workersPromise;
-  workersPromise = null;
-  if (!p) return;
-  const { geral, digitos } = await p.catch(() => ({ geral: null, digitos: null }));
-  await Promise.all([geral?.terminate?.(), digitos?.terminate?.()]);
+  const atuais = slots.splice(0, slots.length);
+  for (const x of atuais) {
+    const c = await x.pronto.catch(() => null);
+    await Promise.all([c?.geral?.terminate?.(), c?.digitos?.terminate?.()]);
+  }
 }
 
 // Lê 3x (3 ampliações) a região [x0,y0,largura,altura] (coordenadas do
@@ -139,6 +166,25 @@ async function lerRegiao(
   regiao: { x0: number; y0: number; w: number; h: number },
   alturaLetra: number,
   formato: RegExp,
+  opcoes?: { lista?: string; extrair?: (texto: string) => string | null },
+): Promise<(string | null)[]> {
+  if (opcoes?.lista) await digitos.setParameters({ tessedit_char_whitelist: opcoes.lista });
+  try {
+    return await lerRegiaoComLista(amb, digitos, pagina, escalaBase, regiao, alturaLetra, formato, opcoes);
+  } finally {
+    if (opcoes?.lista) await digitos.setParameters({ tessedit_char_whitelist: LISTA_DIGITOS }); // volta ao padrão (só dígitos e "/")
+  }
+}
+
+async function lerRegiaoComLista(
+  amb: AmbienteOcr,
+  digitos: any,
+  pagina: any,
+  escalaBase: number,
+  regiao: { x0: number; y0: number; w: number; h: number },
+  alturaLetra: number,
+  formato: RegExp,
+  opcoes?: { lista?: string; extrair?: (texto: string) => string | null },
 ): Promise<(string | null)[]> {
   const k0 = Math.min(5, Math.max(1, ALTURA_LETRA_ALVO / alturaLetra));
   const leituras: (string | null)[] = [];
@@ -158,7 +204,7 @@ async function lerRegiao(
     paraCinza(ctx, W, H);
     const { data } = await digitos.recognize(amb.paraImagem(canvas));
     const texto = String(data?.text ?? "");
-    leituras.push(texto.split(/\s+/).find((t: string) => formato.test(t)) ?? null);
+    leituras.push(opcoes?.extrair ? opcoes.extrair(texto) : (texto.split(/\s+/).find((t: string) => formato.test(t)) ?? null));
     canvas.width = 0;
     canvas.height = 0;
   }
@@ -192,6 +238,7 @@ async function confirmarPalavra(
   escalaBase: number,
   palavra: Palavra,
   formato: RegExp,
+  opcoes?: { lista?: string; extrair?: (texto: string) => string | null; normalizar?: (t: string) => string },
 ): Promise<string | null> {
   const { x0, y0, x1, y1 } = palavra.bbox;
   const h = y1 - y0;
@@ -204,13 +251,14 @@ async function confirmarPalavra(
     { x0: Math.max(0, x0 - pad), y0: Math.max(0, y0 - pad), w: x1 - x0 + 2 * pad, h: h + 2 * pad },
     h,
     formato,
+    opcoes,
   );
-  const iguais = leituras.filter((l) => l === palavra.text).length;
-  return iguais >= 2 ? palavra.text : null;
+  const alvo = opcoes?.normalizar ? opcoes.normalizar(palavra.text) : palavra.text;
+  const iguais = leituras.filter((l) => l === alvo).length;
+  return iguais >= 2 ? alvo : null;
 }
 
-async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal | null> {
-  const { geral, digitos } = await obterWorkers(amb);
+async function lerPagina(amb: AmbienteOcr, pagina: any, { geral, digitos }: ConjuntoOcr): Promise<CamposOcrLocal | null> {
   const escalaBase = LARGURA_RENDER / pagina.getViewport({ scale: 1 }).width;
   const vp = pagina.getViewport({ scale: escalaBase });
   const W = Math.ceil(vp.width);
@@ -348,45 +396,67 @@ async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal 
     const antesLimpo = antes.replace(/^[^A-Za-zÀ-ÿ]+/, "");
     const nome = /^[A-Za-zÀ-ÿ'. ]{5,}$/.test(antesLimpo) && antesLimpo.split(" ").length >= 2 ? antesLimpo : null;
 
-    // CPF/CNPJ: palavra no formato de CPF (ou CNPJ) logo abaixo do rótulo "CPF/CNPJ" lido pelo OCR geral.
-    const rotCpf = palavras.find((p) => /^cpf\/?(cnpj)?:?$/i.test(p.text));
-    const cpfPalavra = rotCpf ? candidatoAbaixo(palavras, rotCpf, /^(\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})$/) : null;
-    const cpf = cpfPalavra ? cpfPalavra.text.replace(/\D/g, "") : null;
+    // CPF NÃO é lido: testado em 17 PDFs, o OCR confunde '7' com '1' no CPF (ex.: 271.786.028-21 virava 271.186.028-21) e a releitura da
+    // caixa repete o MESMO erro (erro sistemático da fonte, não aleatório) -- um CPF errado guardado é pior que nenhum. Casamento da
+    // planilha não precisa dele (OS + vencimento exatos).
 
-    return { codigo, vencimento, nome: nome, cpf };
+    // Valor da fatura: palavra no formato "93,24" / "1.234,56" abaixo do rótulo "Valor" (à direita de "Vencimento"), confirmada relendo a caixa.
+    let valor: string | null = null;
+    if (rotValor) {
+      const FORMATO_VALOR = /^\d{1,3}(\.\d{3})*,\d{2}$/;
+      const cand = candidatoAbaixo(palavras, rotValor, FORMATO_VALOR);
+      if (cand)
+        valor = await confirmarPalavra(amb, digitos, pagina, escalaBase, cand, FORMATO_VALOR, {
+          lista: "0123456789,.",
+          extrair: (t) => t.split(/\s+/).find((x: string) => FORMATO_VALOR.test(x)) ?? null,
+        });
+      // O valor é impresso em letra GRANDE e negrito: o OCR geral (modo página) muitas vezes nem o lista como palavra. Nesse caso lê a
+      // caixa logo abaixo do rótulo "Valor" 3x (só dígitos, "," e ".") e exige >= 2 leituras iguais.
+      if (!valor) {
+        const wV = rotValor.bbox.x1 - rotValor.bbox.x0;
+        const hV = rotValor.bbox.y1 - rotValor.bbox.y0;
+        const x0V = Math.max(0, rotValor.bbox.x0 - hV * 0.6);
+        valor = consenso(
+          await lerRegiao(
+            amb,
+            digitos,
+            pagina,
+            escalaBase,
+            { x0: x0V, y0: Math.max(0, rotValor.bbox.y1 - hV * 0.15), w: Math.min(W - x0V, wV * 3.5), h: Math.round(hV * 3.4) },
+            hV * 2.2,
+            FORMATO_VALOR,
+            { lista: "0123456789,.", extrair: (t) => t.split(/\s+/).find((x: string) => FORMATO_VALOR.test(x)) ?? null },
+          ),
+        );
+      }
+    }
+
+    return { codigo, vencimento, nome, valor };
   } finally {
     topo.width = 0;
     topo.height = 0;
   }
 }
 
-// Um PDF por vez: a extração roda 3 PDFs em paralelo, e o worker "geral"
-// troca de modo (AUTO <-> SPARSE_TEXT) no meio de um PDF -- em paralelo, a
-// troca vazaria pra leitura de outro PDF.
-let fila: Promise<unknown> = Promise.resolve();
-
 // Páginas 1..3 até achar o Código. Erro de LEITURA numa página vira null; já a falha em CARREGAR o OCR (modelo/WASM indisponível)
 // lança -- quem chama registra "ocr_local_indisponivel" em vez de achar que o PDF simplesmente não tinha Código.
 export function lerCabecalhoPorOcr(doc: any, amb: AmbienteOcr): Promise<CamposOcrLocal | null> {
-  const vez = fila.then(() => lerCabecalhoPorOcrAgora(doc, amb));
-  fila = vez.catch(() => null);
-  return vez;
+  return comConjunto(amb, (c) => lerCabecalhoPorOcrAgora(doc, amb, c));
 }
 
-async function lerCabecalhoPorOcrAgora(doc: any, amb: AmbienteOcr): Promise<CamposOcrLocal | null> {
-  await obterWorkers(amb); // lança se o Tesseract não carregar
+async function lerCabecalhoPorOcrAgora(doc: any, amb: AmbienteOcr, conjunto: ConjuntoOcr): Promise<CamposOcrLocal | null> {
   // [2026-12] Junta as páginas (1ª leitura de cada campo vale): a 1ª página pode ser folheto, e as seguintes da fatura têm um
   // cabeçalho resumido só com o Código ("Cliente: ... Código ... NET:") -- antes parava no 1º Código e o vencimento (que estava
   // numa página anterior/posterior) nunca era lido.
-  const acc: CamposOcrLocal = { codigo: null, vencimento: null, nome: null, cpf: null };
+  const acc: CamposOcrLocal = { codigo: null, vencimento: null, nome: null, valor: null };
   for (let p = 1; p <= Math.min(MAX_PAGINAS, doc.numPages); p++) {
     try {
-      const r = await lerPagina(amb, await doc.getPage(p));
+      const r = await lerPagina(amb, await doc.getPage(p), conjunto);
       if (r) {
         acc.codigo ??= r.codigo;
         acc.vencimento ??= r.vencimento;
         acc.nome ??= r.nome;
-        acc.cpf ??= r.cpf ?? null;
+        acc.valor ??= r.valor ?? null;
       }
       if (acc.codigo && acc.vencimento) break;
     } catch (err) {
