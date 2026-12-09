@@ -336,4 +336,23 @@ assert.ok(!ws11["E6"]?.v);
 assert.match(r11.detalhes.find((d) => d.linha === 2)!.motivo, /SPD: fatura do mês anterior/);
 assert.match(r11.detalhes.find((d) => d.linha === 5)!.motivo, /vencimento do PDF não lido/);
 assert.equal(r11.preenchidas, 3);
+
+// ---- [2026-12] DICA no relatório: PDF do mesmo cliente extraído com Código diferente/não lido ----
+const wb12 = XLSX.utils.book_new();
+const ws12 = XLSX.utils.aoa_to_sheet([
+  ["OS", "CLIENTE", "VENCIMENTO", "PIX"],
+  ["22067040", "MARIA SOUZA LIMA", "10/11/2026", ""], // PDF dela foi lido com Código errado (22067041)
+  ["555", "JOSE PEREIRA", "10/11/2026", ""], // PDF dele foi extraído SEM Código lido
+  ["777", "ANA CLARA", "10/11/2026", ""], // nenhum PDF com esse nome
+]);
+XLSX.utils.book_append_sheet(wb12, ws12, "Dicas");
+const r12 = preencherPixNoWorkbook(wb12, [
+  { arquivo: "MARIA SOUZA LIMA.pdf", nome: "MARIA SOUZA LIMA", codigo: "010/022067041", vencimento: "10/11/2026", pix_code: "00020101M" },
+  { arquivo: "JOSE PEREIRA.pdf", nome: null, codigo: null, vencimento: null, pix_code: "00020101J" },
+]);
+assert.equal(r12.preenchidas, 0, "a dica nunca casa sozinha");
+const m1 = r12.detalhes.find((d) => d.linha === 2)!.motivo;
+assert.match(m1, /DICA: PDF "MARIA SOUZA LIMA.pdf" \(Código lido: 22067041, vencimento lido: 2026-11-10\).*OS da planilha é 22067040/);
+assert.match(r12.detalhes.find((d) => d.linha === 3)!.motivo, /Código lido: não lido, vencimento lido: não lido/);
+assert.doesNotMatch(r12.detalhes.find((d) => d.linha === 4)!.motivo, /DICA/);
 console.log("casarPlanilhaPix: ok");

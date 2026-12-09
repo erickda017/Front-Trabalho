@@ -263,6 +263,9 @@ export type PixExtracao = {
   valor: string | null;
   vencimento: string | null;
   linha_digitavel: string | null;
+  /** [2026-12] "Código" (= OS da planilha) e nome lidos do PDF; null = não foi lido. */
+  codigo?: string | null;
+  nome?: string | null;
   erro: string | null;
   criado_em: string;
 };

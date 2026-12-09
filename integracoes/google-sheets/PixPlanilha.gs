@@ -157,8 +157,30 @@ function novoResumo(extracoes) {
   };
 }
 
+// [2026-12] DICAS no relatório (mesma ideia de casarPlanilhaPix.ts): linha que não casou + PDF extraído com o MESMO NOME (ou CPF) mas
+// com Código/vencimento diferentes ou não lidos. Só explica; nunca casa por conta própria.
+function palavras(v) { return normalizar(v).split(' ').filter(Boolean); }
+function palavrasBatem(a, b) {
+  var c = b.length < a.length ? b : a, l = b.length < a.length ? a : b;
+  return c.length >= 2 && c.every(function (p) { return l.indexOf(p) >= 0; });
+}
+function dicasDaLinha(idx, os, nome, cpf) {
+  var alvo = nome ? palavras(nome) : [];
+  var doc = soDigitos(cpf);
+  if (alvo.length < 2 && doc.length < 6) return '';
+  var achados = (idx || []).filter(function (x) {
+    return chaveOs(x.e.codigo) !== os && ((alvo.length >= 2 && (palavrasBatem(alvo, x.nome) || palavrasBatem(alvo, x.arq))) || (doc.length >= 6 && cpfBate(doc, x.e.cpf)));
+  }).slice(0, 3);
+  if (!achados.length) return '';
+  var texto = achados.map(function (x) {
+    return 'PDF "' + (x.e.arquivo || x.e.nome || '?') + '" (Código lido: ' + (chaveOs(x.e.codigo) || 'não lido') + ', vencimento lido: ' + (textoParaIso(x.e.vencimento) || 'não lido') + ')';
+  });
+  return ' | DICA: ' + texto.join('; ') + ' -- mas a OS da planilha é ' + os + ': confira se o Código/vencimento lidos do PDF estão certos';
+}
+
 function indexarPorOs(extracoes, resumo) {
   var porOs = {};
+  porOs.__dicas = extracoes.map(function (e) { return { e: e, nome: palavras(e.nome), arq: palavras(e.arquivo) }; });
   extracoes.forEach(function (e) {
     var k = chaveOs(e.codigo);
     // Segurança: só entra valor que É código Pix (começa com 000201, texto
@@ -269,7 +291,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     }
 
     var candidatas = porOs[os];
-    if (!candidatas) { resumo.semExtracao++; detalhe('sem_extracao', 'nenhum PDF extraído com essa OS no "Código"'); continue; }
+    if (!candidatas) { resumo.semExtracao++; detalhe('sem_extracao', 'nenhum PDF extraído com essa OS no "Código"' + dicasDaLinha(porOs.__dicas, os, nome, cpfPlanilha)); continue; }
 
     var mesmoVenc = venc ? candidatas.filter(function (e) { return textoParaIso(e.vencimento) === venc; }) : [];
     // [2026-12] Fallbacks (só quando NENHUM PDF tem o vencimento exato), sempre sinalizados no relatório -- mesma regra de

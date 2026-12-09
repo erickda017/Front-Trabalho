@@ -1794,3 +1794,15 @@ linha SPD é a do mês anterior ao vencimento da coluna; a regra antiga exigia v
 - Simulação com a planilha real e os PDFs do relatório: 24 das 25 linhas SPD passam a casar (1 fica ambígua: 2 PDFs de Pix diferentes); 7 PDFs sem vencimento lido seguem
   pendentes (a aba PGT CLARO não tem nome e as extrações antigas não têm CPF — reenviar em /pix grava o CPF).
 - Se o mês anterior for indesejado para alguma linha SPD, é só subir a fatura de vencimento exato (tem prioridade). Reimplantar o Apps Script.
+
+### Diagnóstico "subi o PDF certo e não casou" — 2026-12
+Relato: PDF subido por /pix, OS/vencimento/nome certos na planilha e mesmo assim a linha não recebia o Pix. Da análise do código/relatório não dá para saber qual etapa falha
+(sem acesso ao banco/PDF): o casamento exige que a **extração** tenha `codigo` (OS) e `vencimento` lidos do PDF, e a tela /pix **não mostrava** esses dois campos
+(`GET /pix` nem os devolvia) — o operador só descobria depois que a linha não casou. Em vez de adivinhar, o sistema agora se explica:
+- **/pix**: cada linha mostra `Código: … · Venc.: …` (o que foi lido do PDF). Sem Código: "não lido — não vai casar na planilha" (em amarelo). `GET /pix` devolve `codigo` e `nome`.
+- **Relatório da planilha** (site e Apps Script): linha "sem PDF extraído" ganha **DICA** quando existe PDF do mesmo cliente (por nome ou CPF) extraído com outro Código ou sem Código:
+  `DICA: PDF "X.pdf" (Código lido: 22067041, vencimento lido: não lido) -- mas a OS da planilha é 22067040: confira…`. A dica só explica, nunca casa sozinha.
+- Backend: `extracoesParaPlanilha` também envia (até 3000) as extrações **sem Código** só para as dicas; o casamento continua ignorando-as.
+- Causas prováveis a conferir pela dica: Código lido errado pelo OCR (1 dígito), Código não lido (extração fica fora da planilha), vencimento não lido, PDF com nome de um cliente e
+  fatura de outro (já visto: `VERA MOREIRA DA SILVA.pdf` com a fatura do WELBER), ou PDF de outro mês.
+- Os 95 PDFs reais de teste (Claro) são **imagem pura**: o CPF só viria do texto do PDF, então para eles o CPF não é lido (ver seção do CPF acima).
