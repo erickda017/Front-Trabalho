@@ -856,7 +856,7 @@ function Pix() {
             ) : carregando ? (
               <TabelaWrap>
                 <tbody>
-                  <LinhasEsqueleto colunas={6} />
+                  <LinhasEsqueleto colunas={7} />
                 </tbody>
               </TabelaWrap>
             ) : extracoes.length === 0 ? (
@@ -874,18 +874,20 @@ function Pix() {
             ) : (
               <TabelaWrap compact>
                 <colgroup>
+                  <col className="w-[18%]" />
+                  <col className="w-[14%]" />
                   <col className="w-[20%]" />
-                  <col className="w-[16%]" />
-                  <col className="w-[22%]" />
-                  <col className="w-[16%]" />
-                  <col className="w-[11%]" />
-                  <col className="w-[15%]" />
+                  <col className="w-[10%]" />
+                  <col className="w-[14%]" />
+                  <col className="w-[10%]" />
+                  <col className="w-[14%]" />
                 </colgroup>
                 <thead>
                   <tr className="border-border border-b">
                     <th className="th-cell whitespace-normal">Arquivo</th>
                     <th className="th-cell whitespace-normal">Cliente</th>
                     <th className="th-cell whitespace-normal">Chave PIX</th>
+                    <th className="th-cell whitespace-normal">Vencimento</th>
                     <th className="th-cell whitespace-normal">Status</th>
                     <th className="th-cell whitespace-normal">Data</th>
                     <th className="th-cell text-right whitespace-normal">Ações</th>
@@ -906,11 +908,10 @@ function Pix() {
                           {/* [2026-12] O que foi LIDO do PDF e casa a linha da planilha. Sem Código, a planilha não encontra este PDF. */}
                           {e.pix_code && (
                             <p
-                              className={`mt-0.5 text-[11px] ${e.codigo && e.vencimento ? "text-subtle" : "text-warning"}`}
-                              title="Código (OS) e vencimento lidos do PDF -- é com eles que a planilha casa este Pix"
+                              className={`mt-0.5 text-[11px] ${e.codigo ? "text-subtle" : "text-warning"}`}
+                              title="Código (OS) lido do PDF -- é com ele (e com o vencimento) que a planilha casa este Pix"
                             >
                               Código: {e.codigo ? e.codigo.replace(/^.*\//, "").replace(/^0+/, "") : "não lido"}
-                              {" · "}Venc.: {e.vencimento ? paraBr(e.vencimento) || e.vencimento : "não lido"}
                               {!e.codigo && " — não vai casar na planilha"}
                             </p>
                           )}
@@ -933,6 +934,16 @@ function Pix() {
                             </span>
                           ) : (
                             <span className="text-subtle">—</span>
+                          )}
+                        </td>
+                        <td className="td-cell whitespace-nowrap text-xs">
+                          {/* [2026-12] Vencimento lido do boleto: a planilha só casa com vencimento EXATAMENTE igual. */}
+                          {e.vencimento ? (
+                            <span className="font-medium tabular-nums">{paraBr(e.vencimento) || e.vencimento}</span>
+                          ) : (
+                            <span className="text-warning" title="O vencimento não foi lido deste PDF -- a planilha não vai casar este Pix">
+                              não lido
+                            </span>
                           )}
                         </td>
                         <td className="td-cell">

@@ -1803,3 +1803,6 @@ Relato: PDF subido por /pix, OS/vencimento/nome certos na planilha e mesmo assim
 - Causas prováveis a conferir pela dica: Código lido errado pelo OCR (1 dígito), Código não lido (extração fica fora da planilha), vencimento não lido, PDF com nome de um cliente e
   fatura de outro (já visto: `VERA MOREIRA DA SILVA.pdf` com a fatura do WELBER), ou PDF de outro mês.
 - Os 95 PDFs reais de teste (Claro) são **imagem pura**: o CPF só viria do texto do PDF, então para eles o CPF não é lido (ver seção do CPF acima).
+
+- **[2026-12] /pix: coluna "Vencimento"** (vencimento lido do boleto, em destaque; "não lido" em amarelo quando não foi lido). O Código (OS) continua em linha pequena sob o nome do arquivo.
+  Os dois são o que a planilha usa para casar (OS igual + vencimento exatamente igual).
