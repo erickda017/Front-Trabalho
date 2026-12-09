@@ -40,6 +40,8 @@ export type CamposOcrLocal = {
   codigo: string | null;
   vencimento: string | null;
   nome: string | null;
+  /** [2026-12] CPF/CNPJ impresso abaixo do rótulo "CPF/CNPJ" (só dígitos). Só desempata PDFs de mesma OS + vencimento. */
+  cpf?: string | null;
 };
 
 const LARGURA_RENDER = 2000;
@@ -81,6 +83,13 @@ function dataValidaOcr(t: string): string | null {
   if (!m) return null;
   const [d, mes, a] = [Number(m[1]), Number(m[2]), Number(m[3])];
   return d >= 1 && d <= 31 && mes >= 1 && mes <= 12 && a >= 2000 && a <= 2100 ? t : null;
+}
+
+// [2026-12] Código que é só zeros ("000/000000000") é o EXEMPLO do folheto que a Claro põe na página 1 de algumas faturas: nunca é um
+// Código real (chaveOs() o transformaria em vazio). Rejeitar aqui faz o leitor seguir para a página da fatura de verdade.
+export function codigoPlausivel(c: string | null | undefined): boolean {
+  const depois = String(c ?? "").split("/").pop() ?? "";
+  return /[1-9]/.test(depois.replace(/\D/g, ""));
 }
 
 let workersPromise: Promise<{ geral: any; digitos: any }> | null = null;
@@ -156,6 +165,50 @@ async function lerRegiao(
   return leituras;
 }
 
+// [2026-12] Palavra que o OCR GERAL achou logo ABAIXO de um rótulo ("Código" / "Vencimento") e tem o formato esperado. O OCR geral
+// do cabeçalho costuma ler certo mesmo quando a releitura por região (caixa alta demais, com a linha de baixo junto) falha --
+// caso real: faturas impressas de navegador ("Microsoft: Print To PDF"). Nunca é aceita sozinha: ver confirmarPalavra.
+function candidatoAbaixo(palavras: Palavra[], rot: Palavra, formato: RegExp): Palavra | null {
+  const hR = rot.bbox.y1 - rot.bbox.y0;
+  const achadas = palavras
+    .filter(
+      (p) =>
+        formato.test(p.text) &&
+        p.bbox.y0 >= rot.bbox.y0 + hR * 0.5 &&
+        p.bbox.y0 <= rot.bbox.y1 + hR * 4 &&
+        p.bbox.x0 >= rot.bbox.x0 - hR * 1.5 &&
+        p.bbox.x0 <= rot.bbox.x1 + hR * 1.5,
+    )
+    .sort((a, b) => a.bbox.y0 - b.bbox.y0);
+  return achadas[0] ?? null;
+}
+
+// Relê SÓ a caixa da palavra (3 ampliações, só dígitos e "/") e só confirma se >= 2 leituras forem IGUAIS à do OCR geral:
+// duas fontes independentes concordando. Na dúvida, null -- valor errado casa com a pessoa/mês errados, é pior que nenhum.
+async function confirmarPalavra(
+  amb: AmbienteOcr,
+  digitos: any,
+  pagina: any,
+  escalaBase: number,
+  palavra: Palavra,
+  formato: RegExp,
+): Promise<string | null> {
+  const { x0, y0, x1, y1 } = palavra.bbox;
+  const h = y1 - y0;
+  const pad = Math.max(4, h * 0.35);
+  const leituras = await lerRegiao(
+    amb,
+    digitos,
+    pagina,
+    escalaBase,
+    { x0: Math.max(0, x0 - pad), y0: Math.max(0, y0 - pad), w: x1 - x0 + 2 * pad, h: h + 2 * pad },
+    h,
+    formato,
+  );
+  const iguais = leituras.filter((l) => l === palavra.text).length;
+  return iguais >= 2 ? palavra.text : null;
+}
+
 async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal | null> {
   const { geral, digitos } = await obterWorkers(amb);
   const escalaBase = LARGURA_RENDER / pagina.getViewport({ scale: 1 }).width;
@@ -204,7 +257,8 @@ async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal 
     const larguraCodigo = rotVenc
       ? Math.max(wR * 2, rotVenc.bbox.x0 - x0 - hR * 0.3)
       : Math.min(W - x0, wR * 5);
-    const codigo = consenso(
+    const FORMATO_CODIGO = /^\d{2,4}\/\d{6,12}$/;
+    let codigo = consenso(
       await lerRegiao(
         amb,
         digitos,
@@ -212,9 +266,15 @@ async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal 
         escalaBase,
         { x0, y0, w: larguraCodigo, h: altura },
         hR,
-        /^\d{2,4}\/\d{6,12}$/,
+        FORMATO_CODIGO,
       ),
     );
+    // Releitura por região falhou: tenta a palavra que o OCR geral achou abaixo do rótulo, confirmada por releitura da própria caixa.
+    if (!codigo) {
+      const cand = candidatoAbaixo(palavras, rotulo, FORMATO_CODIGO);
+      if (cand) codigo = await confirmarPalavra(amb, digitos, pagina, escalaBase, cand, FORMATO_CODIGO);
+    }
+    if (!codigoPlausivel(codigo)) codigo = null;
 
     // Vencimento: logo abaixo do rótulo "Vencimento" (a data é maior que o
     // rótulo, ~2x a largura dele). Sem o rótulo (OCR embaralhou), a data fica
@@ -266,6 +326,15 @@ async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal 
       if (escolhida && (votos === 3 || datasGerais.has(escolhida)))
         vencimento = dataValidaOcr(escolhida);
     }
+    // Mesma ideia do Código: a data que o OCR geral achou abaixo de "Vencimento", confirmada por releitura da própria caixa.
+    if (!vencimento && rotVenc) {
+      const FORMATO_DATA = /^\d{2}\/\d{2}\/\d{4}$/;
+      const cand = candidatoAbaixo(palavras, rotVenc, FORMATO_DATA);
+      if (cand) {
+        const confirmada = await confirmarPalavra(amb, digitos, pagina, escalaBase, cand, FORMATO_DATA);
+        if (confirmada) vencimento = dataValidaOcr(confirmada);
+      }
+    }
 
     const linha =
       String(data?.text ?? "")
@@ -275,9 +344,16 @@ async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal 
       .split(/c[óo]d(?:igo)?/i)[0]!
       .replace(/\s+/g, " ")
       .trim();
-    const nome = /^[A-Za-zÀ-ÿ'. ]{5,}$/.test(antes) && antes.split(" ").length >= 2 ? antes : null;
+    // ("' ADRIANO ..." -- sobra de borda/ruído antes do nome: tira tudo que não é letra no começo)
+    const antesLimpo = antes.replace(/^[^A-Za-zÀ-ÿ]+/, "");
+    const nome = /^[A-Za-zÀ-ÿ'. ]{5,}$/.test(antesLimpo) && antesLimpo.split(" ").length >= 2 ? antesLimpo : null;
 
-    return { codigo, vencimento, nome };
+    // CPF/CNPJ: palavra no formato de CPF (ou CNPJ) logo abaixo do rótulo "CPF/CNPJ" lido pelo OCR geral.
+    const rotCpf = palavras.find((p) => /^cpf\/?(cnpj)?:?$/i.test(p.text));
+    const cpfPalavra = rotCpf ? candidatoAbaixo(palavras, rotCpf, /^(\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})$/) : null;
+    const cpf = cpfPalavra ? cpfPalavra.text.replace(/\D/g, "") : null;
+
+    return { codigo, vencimento, nome: nome, cpf };
   } finally {
     topo.width = 0;
     topo.height = 0;
@@ -299,15 +375,23 @@ export function lerCabecalhoPorOcr(doc: any, amb: AmbienteOcr): Promise<CamposOc
 
 async function lerCabecalhoPorOcrAgora(doc: any, amb: AmbienteOcr): Promise<CamposOcrLocal | null> {
   await obterWorkers(amb); // lança se o Tesseract não carregar
-  let melhor: CamposOcrLocal | null = null;
+  // [2026-12] Junta as páginas (1ª leitura de cada campo vale): a 1ª página pode ser folheto, e as seguintes da fatura têm um
+  // cabeçalho resumido só com o Código ("Cliente: ... Código ... NET:") -- antes parava no 1º Código e o vencimento (que estava
+  // numa página anterior/posterior) nunca era lido.
+  const acc: CamposOcrLocal = { codigo: null, vencimento: null, nome: null, cpf: null };
   for (let p = 1; p <= Math.min(MAX_PAGINAS, doc.numPages); p++) {
     try {
       const r = await lerPagina(amb, await doc.getPage(p));
-      if (r?.codigo) return r;
-      if (r && !melhor && (r.vencimento || r.nome)) melhor = r;
+      if (r) {
+        acc.codigo ??= r.codigo;
+        acc.vencimento ??= r.vencimento;
+        acc.nome ??= r.nome;
+        acc.cpf ??= r.cpf ?? null;
+      }
+      if (acc.codigo && acc.vencimento) break;
     } catch (err) {
       console.warn(`[ocrLocal] página ${p} falhou:`, (err as Error).message);
     }
   }
-  return melhor;
+  return acc.codigo || acc.vencimento || acc.nome ? acc : null;
 }

@@ -1822,3 +1822,18 @@ Spec: `docs/superpowers/specs/2026-12-09-leitura-propria-fase1-design.md`.
 - **Limite**: o OCR local não lê valor nem linha digitável; em `reserva`, quando o OCR local resolve sozinho, esses campos ficam vazios (use `complemento` se precisar deles).
 - **Não validado com os PDFs reais deste caso** (não recebi o da Sônia): validado com fakes/testes, e o carregamento do OCR do próprio site no Chromium. Para validar de verdade: reenviar os PDFs em /pix.
 - Fase 2 (pendente): medir, desligar o Worker, OCR em paralelo (2–3 leitores), ler valor/linha digitável localmente.
+
+#### Fase 1 — validação com PDFs reais e correção do OCR local (os 4 PDFs de `testes/pdfs/`) — 2026-12
+Rodando o pipeline real (OCR local, Node, sem Worker) nos 4 PDFs (Sônia, Natália, Adriano, Marcelo — faturas Claro impressas do navegador, imagem pura, a **página 1 é um folheto
+explicativo** e a fatura de verdade começa na página 2):
+- **Antes**: Código lido em 2 de 4, **vencimento em 0 de 4**. Causa: o OCR geral lia o cabeçalho certo, mas a releitura por região (caixa alta demais, pegava também a linha
+  "CPF/CNPJ"/"Forma de Pagamento" embaixo, em modo linha única) devolvia vazio; e o leitor parava no 1º Código achado, sem completar o vencimento nas outras páginas.
+- **Correção** (`ocrLocal.ts`): quando a releitura por região falha, usa a palavra que o OCR geral achou **logo abaixo do rótulo** ("Código"/"Vencimento") e a **confirma relendo só a
+  caixa dela** (3 ampliações, só dígitos e "/"; ≥ 2 leituras iguais à do OCR geral — duas fontes independentes). Junta as páginas 1–3 (1ª leitura de cada campo vale; para quando tem
+  Código e vencimento). Rejeita Código só de zeros ("000/000000000", exemplo do folheto) e vencimento inválido ("XX/XX/XXXX"). Lê o CPF/CNPJ abaixo do rótulo (só desempate). Nome sem lixo no começo.
+- **Depois**: 4/4 Códigos e 4/4 vencimentos certos (conferidos a olho nos PDFs), 0 errados, ~2 s por PDF. CPF lido em 2 de 4 (melhor esforço).
+- **Script permanente**: `node --experimental-strip-types scripts/validar-leitura-pdfs.ts [pasta]` lê os PDFs da pasta (padrão `testes/pdfs`) com o mesmo pipeline do navegador, compara com
+  `esperado.json` e sai com erro se algum campo sair ERRADO ou faltar. Usa `pdfjs-dist` legacy e `@napi-rs/canvas` do `Backend-Trabalho/node_modules` (ou `BACKEND_NODE_MODULES`).
+  Para novos casos: pôr o PDF na pasta e o valor conferido em `esperado.json`.
+- **Privacidade**: esses PDFs têm nome, endereço e CPF de clientes reais e estão no repositório (em `testes/pdfs/`). Se o repositório for público ou compartilhado, trocar por PDFs anonimizados e
+  apagar do histórico.
