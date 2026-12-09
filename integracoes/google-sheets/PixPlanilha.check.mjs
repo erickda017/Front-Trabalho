@@ -210,33 +210,34 @@ const post = (ctx, corpo) => ctx.doPost({ postData: { contents: JSON.stringify({
   assert.equal(r.resumo.preenchidas, 2, JSON.stringify(r.resumo));
   assert.equal(r.resumo.linhas, 7);
 }
-// [2026-12] Linha SPD: fatura do mês anterior; PDF sem vencimento lido + CPF.
+// REGRA INEGOCIÁVEL: OS igual E vencimento EXATAMENTE igual. Sem "mês anterior", sem vencimento não lido.
 {
   const { ss, ctx } = carregar({
     SPD: [
-      ["NR_CONTRATO", "CPF", "DAT_VENCIMENTO2", "SAFRA", "PIX"],
-      ["100", "11111111111", "10/11/2026", "SPD", ""],
-      ["101", "22222222222", "10/11/2026", "FPD", ""],
-      ["102", "33333333333", "10/11/2026", "SPD", ""],
-      ["103", "44444444444", "10/11/2026", "SPD", ""],
-      ["104", "55555555555", "10/11/2026", "SPD", ""],
+      ["NR_CONTRATO", "CPF", "NOME DO CLIENTE", "DAT_VENCIMENTO2", "SAFRA", "PIX"],
+      ["100", "11111111111", "ANA", "10/11/2026", "SPD", ""],
+      ["101", "22222222222", "BIA", "10/11/2026", "FPD", ""],
+      ["102", "33333333333", "CIA", "10/11/2026", "SPD", ""],
+      ["103", "44444444444", "DIA", "10/11/2026", "SPD", ""],
+      ["104", "55555555555", "EVA", "10/11/2026", "SPD", ""],
     ],
   });
   const r = post(ctx, { acao: "aba", nome: "SPD", extracoes: [
-    { codigo: "100", vencimento: "10/10/2026", nome: null, arquivo: "a.pdf", pix_code: "000201ANT" },
-    { codigo: "101", vencimento: "10/10/2026", nome: null, arquivo: "b.pdf", pix_code: "000201FPD" },
-    { codigo: "102", vencimento: "10/10/2026", nome: null, arquivo: "c1.pdf", pix_code: "000201CANT" },
-    { codigo: "102", vencimento: "10/11/2026", nome: null, arquivo: "c2.pdf", pix_code: "000201CEXATO" },
-    { codigo: "103", vencimento: null, nome: null, arquivo: "d.pdf", pix_code: "000201D", cpf: "***.444.444-**" },
-    { codigo: "104", vencimento: null, nome: null, arquivo: "e.pdf", pix_code: "000201E" },
+    { codigo: "100", vencimento: "10/10/2026", nome: "ANA", arquivo: "ANA.pdf", pix_code: "000201ANT" },
+    { codigo: "101", vencimento: "10/10/2026", nome: "BIA", arquivo: "BIA.pdf", pix_code: "000201FPD" },
+    { codigo: "102", vencimento: "10/10/2026", nome: "CIA", arquivo: "c1.pdf", pix_code: "000201CANT" },
+    { codigo: "102", vencimento: "10/11/2026", nome: "CIA", arquivo: "c2.pdf", pix_code: "000201CEXATO" },
+    { codigo: "103", vencimento: null, nome: "DIA", arquivo: "DIA.pdf", pix_code: "000201D", cpf: "***.444.444-**" },
+    { codigo: "104", vencimento: "11/11/2026", nome: "EVA", arquivo: "EVA.pdf", pix_code: "000201E" },
   ] });
   const g = ss.sheets[0].grade;
-  assert.equal(g[1][4], "000201ANT");
-  assert.ok(!g[2][4], "FPD não usa o mês anterior");
-  assert.equal(g[3][4], "000201CEXATO");
-  assert.equal(g[4][4], "000201D");
-  assert.ok(!g[5][4]);
-  assert.equal(r.resumo.preenchidas, 3, JSON.stringify(r.resumo));
+  assert.ok(!g[1][5], "mês anterior NUNCA casa (SPD)");
+  assert.ok(!g[2][5], "mês anterior NUNCA casa (FPD)");
+  assert.equal(g[3][5], "000201CEXATO");
+  assert.ok(!g[4][5], "vencimento não lido NUNCA casa");
+  assert.ok(!g[5][5], "1 dia de diferença NUNCA casa");
+  assert.equal(r.resumo.preenchidas, 1, JSON.stringify(r.resumo));
+  assert.equal(r.resumo.divergentes, 4);
 }
 // [2026-12] DICA no relatório.
 {
