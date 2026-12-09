@@ -3,7 +3,9 @@
 // Uma linha recebe Pix quando bate com uma extração (pix_extracoes, de
 // qualquer operador, com ou sem cliente cadastrado), por prioridade:
 //   1. OS + VENCIMENTO + CLIENTE (nome do PDF ou do arquivo)
-//   2. OS + VENCIMENTO (nome diferente/não lido) -- desde que não haja 2
+//   1b. [2026-12] OS + VENCIMENTO + CPF (para planilha SEM coluna de nome, ex. "PGT CLARO"): o CPF da planilha pode ter
+//      dígitos faltando (zero à esquerda perdido, dígito sumido) e o do PDF pode vir mascarado -- ver `cpfBate`.
+//   2. OS + VENCIMENTO (nome/CPF diferente ou não lido) -- desde que não haja 2
 //      PDFs com essa OS + vencimento e Pix diferentes.
 // OS = "Código" do cabeçalho do PDF ("22067040" == "010/022067040").
 // OS sozinha não basta: o mesmo cliente tem uma fatura por mês, e Pix de
@@ -23,6 +25,8 @@ export type ExtracaoPix = {
   codigo: string | null;
   vencimento: string | null;
   pix_code: string;
+  /** [2026-12] CPF/CNPJ lido no PDF (pode vir parcial/mascarado) ou do cadastro do cliente. Opcional. */
+  cpf?: string | null;
 };
 
 export type StatusLinha = "preenchida" | "ja_tinha_pix" | "ocupada" | "sem_extracao" | "divergente";
@@ -37,7 +41,7 @@ export type DetalheLinha = {
 };
 
 export type ResumoPlanilhaPix = {
-  abas: string[]; // abas processadas (tinham OS + CLIENTE + VENCIMENTO)
+  abas: string[]; // abas processadas (tinham OS + VENCIMENTO + CLIENTE ou CPF)
   puladas: { aba: string; motivo: string }[]; // abas ignoradas e por quê
   linhas: number;
   preenchidas: number;
@@ -73,6 +77,25 @@ export function chaveOs(v: unknown): string {
   const s = String(v ?? "");
   const depoisDaBarra = s.includes("/") ? s.slice(s.lastIndexOf("/") + 1) : s;
   return depoisDaBarra.replace(/\D/g, "").replace(/^0+/, "");
+}
+
+// [2026-12] CPF/CNPJ só em dígitos. A planilha tem CPFs com erro (zero à esquerda comido pelo Excel, dígito faltando) e o PDF
+// pode trazer o documento mascarado ("***.456.789-**" -> "456789"), então a comparação é TOLERANTE:
+//   - iguais depois de completar zeros à esquerda (CPF 11 / CNPJ 14); ou
+//   - o mais curto (>= 6 dígitos) aparece, na ordem, dentro do mais longo (parte do número, ou número com dígito faltando).
+// Nunca é a única chave: só vale junto com OS + vencimento já batendo.
+export const soDigitos = (v: unknown): string => String(v ?? "").replace(/\D/g, "");
+const MIN_DIGITOS_CPF = 6;
+export function cpfBate(cpfPlanilha: unknown, cpfExtraido: unknown): boolean {
+  const a = soDigitos(cpfPlanilha);
+  const b = soDigitos(cpfExtraido);
+  if (a.length < MIN_DIGITOS_CPF || b.length < MIN_DIGITOS_CPF) return false;
+  const completar = (d: string) => (d.length <= 11 ? d.padStart(11, "0") : d.length <= 14 ? d.padStart(14, "0") : d);
+  if (completar(a) === completar(b)) return true;
+  const [curto, longo] = a.length <= b.length ? [a, b] : [b, a];
+  let i = 0;
+  for (const d of longo) if (d === curto[i]) i++;
+  return i === curto.length;
 }
 
 // Palavras inteiras: todas as palavras do nome mais curto (mín. 2) têm que
@@ -112,6 +135,8 @@ const COL_OS = [
   /^(num(ero)? )?contrato$/,
 ];
 const COL_NOME = [/^cliente$/, /^nome$/, /^nome (do )?cliente$/, /^titular$/, /razao social/];
+// [2026-12] Planilha sem nome (ex.: "PGT CLARO": NR_CONTRATO, CPF, DAT_VENCIMENTO...) identifica o cliente pelo CPF.
+const COL_CPF = [/^cpf$/, /^cpf cnpj$/, /^cnpj cpf$/, /^cpf ou cnpj$/, /^cpf cliente$/, /^cnpj$/, /^documento$/, /^doc$/];
 const COL_VENC = [/^vencimento$/, /^venc$/, /^dt venc/, /^data (de )?venc/, /^vencto$/, /^dat(a)? (de )?venc/];
 const COL_PIX = [/^cod pix$/, /^pix$/, /codigo.*pix/, /chave.*pix/, /pix.*copia/];
 // Cabeçalho nem sempre está na 1ª linha (planilha com título em cima).
@@ -160,6 +185,12 @@ export function preencherPixNoWorkbook(
   }
 
   for (const nomeAba of wb.SheetNames) {
+    // [2026-12] "Log Pix" é o registro gravado pelo script do Google (mesmo cabeçalho OS/Cliente/Vencimento): nunca é aba de
+    // dados (o script já a ignora; o upload manual passava a escrever uma coluna "COD PIX" dentro do log).
+    if (normalizar(nomeAba) === "log pix") {
+      resumo.puladas.push({ aba: nomeAba, motivo: "aba de log do script" });
+      continue;
+    }
     const ws = wb.Sheets[nomeAba];
     if (!ws?.["!ref"]) {
       resumo.puladas.push({ aba: nomeAba, motivo: "aba vazia" });
@@ -167,31 +198,43 @@ export function preencherPixNoWorkbook(
     }
     const range = XLSX.utils.decode_range(ws["!ref"]);
 
-    // Primeira linha (entre as 15 de cima) que tenha OS + CLIENTE + VENCIMENTO.
+    // Primeira linha (entre as 15 de cima) que tenha OS + VENCIMENTO + (CLIENTE ou CPF).
+    // [2026-12] Se logo abaixo vier OUTRA linha de cabeçalho (planilha com cabeçalho antigo esquecido em cima do novo, ex.:
+    // "PGT": linha 1 "OS, CLIENTE, CPF_CNPJ..." e linha 2 "NR_CONTRATO, CPF, NOME DO CLIENTE..." com colunas em outra
+    // ordem), vale a ÚLTIMA da sequência -- é a que está de fato em cima dos dados.
     let r0 = -1,
       cabecalho: string[] = [],
       colOs = -1,
       colNome = -1,
+      colCpf = -1,
       colVenc = -1;
-    let faltando: string[] = ["OS", "CLIENTE", "VENCIMENTO"];
-    for (
-      let r = range.s.r;
-      r <= Math.min(range.e.r, range.s.r + LINHAS_PROCURA_CABECALHO - 1);
-      r++
-    ) {
+    let faltando: string[] = ["OS", "CLIENTE (ou CPF)", "VENCIMENTO"];
+    const lerCabecalho = (r: number) => {
       const linha: string[] = [];
       for (let c = range.s.c; c <= range.e.c; c++)
         linha[c] = normalizar(ws[XLSX.utils.encode_cell({ r, c })]?.v);
-      const [o, n, v] = [
-        acharColuna(linha, COL_OS),
-        acharColuna(linha, COL_NOME),
-        acharColuna(linha, COL_VENC),
-      ];
-      const falta = [o === -1 && "OS", n === -1 && "CLIENTE", v === -1 && "VENCIMENTO"].filter(
+      return {
+        linha,
+        o: acharColuna(linha, COL_OS),
+        n: acharColuna(linha, COL_NOME),
+        cp: acharColuna(linha, COL_CPF),
+        v: acharColuna(linha, COL_VENC),
+      };
+    };
+    const ultimaLinhaProcura = Math.min(range.e.r, range.s.r + LINHAS_PROCURA_CABECALHO - 1);
+    for (let r = range.s.r; r <= ultimaLinhaProcura; r++) {
+      const { linha, o, n, cp, v } = lerCabecalho(r);
+      const falta = [o === -1 && "OS", n === -1 && cp === -1 && "CLIENTE (ou CPF)", v === -1 && "VENCIMENTO"].filter(
         Boolean,
       ) as string[];
       if (!falta.length) {
-        [r0, cabecalho, colOs, colNome, colVenc] = [r, linha, o, n, v];
+        [r0, cabecalho, colOs, colNome, colCpf, colVenc] = [r, linha, o, n, cp, v];
+        // cabeçalho "empilhado": avança enquanto a linha seguinte também for cabeçalho completo
+        for (let r2 = r + 1; r2 <= ultimaLinhaProcura; r2++) {
+          const prox = lerCabecalho(r2);
+          if (prox.o === -1 || (prox.n === -1 && prox.cp === -1) || prox.v === -1) break;
+          [r0, cabecalho, colOs, colNome, colCpf, colVenc] = [r2, prox.linha, prox.o, prox.n, prox.cp, prox.v];
+        }
         break;
       }
       if (falta.length < faltando.length) faltando = falta; // melhor palpite pro aviso
@@ -255,13 +298,14 @@ export function preencherPixNoWorkbook(
       if (!os) continue;
       resumo.linhas++;
       const venc = vencimentoDaCelula(cel(colVenc));
-      const nome = cel(colNome)?.v;
+      const nome = colNome === -1 ? undefined : cel(colNome)?.v;
+      const cpfPlanilha = colCpf === -1 ? undefined : cel(colCpf)?.v;
       const detalhe = (status: StatusLinha, motivo: string) =>
         resumo.detalhes.push({
           aba: nomeAba,
           linha: r + 1,
           os,
-          cliente: String(nome ?? ""),
+          cliente: String(nome ?? (cpfPlanilha ? `CPF ${soDigitos(cpfPlanilha)}` : "")),
           vencimento: venc,
           status,
           motivo,
@@ -291,21 +335,23 @@ export function preencherPixNoWorkbook(
 
       // [2026-10] Prioridades (pedido do supervisor):
       //   1. OS + vencimento + nome batem -> preenche;
-      //   2. OS + vencimento batem (nome diferente ou não lido no PDF) ->
+      //   1b. [2026-12] OS + vencimento + CPF (inteiro ou parte dele, tolerando dígitos faltando) batem -> preenche;
+      //   2. OS + vencimento batem (nome/CPF diferente ou não lido no PDF) ->
       //      preenche também: OS + vencimento já identificam a fatura.
       //      Só não preenche se houver PDFs com OS + vencimento iguais e Pix
       //      DIFERENTES (aí não dá pra saber qual é o certo).
       // OS sozinha continua não bastando (Pix de outro mês = cobrança errada).
       const mesmoVenc = venc ? candidatas.filter((e) => paraIso(e.vencimento) === venc) : [];
-      const porNome = mesmoVenc.find((e) => nomeBate(nome, e));
+      const porNome = colNome === -1 ? undefined : mesmoVenc.find((e) => nomeBate(nome, e));
+      const porCpf = colCpf === -1 ? undefined : mesmoVenc.find((e) => cpfBate(cpfPlanilha, e.cpf));
       const pixDistintos = new Set(mesmoVenc.map((e) => e.pix_code));
-      const certa = porNome ?? (pixDistintos.size === 1 ? mesmoVenc[0] : undefined);
-      const criterio = porNome ? "OS + vencimento + nome" : "OS + vencimento";
+      const certa = porNome ?? porCpf ?? (pixDistintos.size === 1 ? mesmoVenc[0] : undefined);
+      const criterio = porNome ? "OS + vencimento + nome" : porCpf ? "OS + vencimento + CPF" : "OS + vencimento";
       if (!certa && pixDistintos.size > 1) {
         resumo.divergentes++;
         detalhe(
           "divergente",
-          `OS + vencimento batem com ${pixDistintos.size} PDFs de Pix diferentes e nenhum com o nome da planilha -- ambíguo`,
+          `OS + vencimento batem com ${pixDistintos.size} PDFs de Pix diferentes e nenhum com o ${colNome === -1 ? "CPF" : "nome"} da planilha -- ambíguo`,
         );
         continue;
       }
@@ -318,7 +364,7 @@ export function preencherPixNoWorkbook(
               : paraIso(e.vencimento) !== venc
                 ? `vencimento do PDF ${paraIso(e.vencimento) || "não lido"}`
                 : "",
-            !nomeBate(nome, e) ? `nome no PDF "${e.nome || e.arquivo || "?"}"` : "",
+            colNome !== -1 && !nomeBate(nome, e) ? `nome no PDF "${e.nome || e.arquivo || "?"}"` : "",
           ].filter(Boolean);
           return problemas.join(" e ");
         });

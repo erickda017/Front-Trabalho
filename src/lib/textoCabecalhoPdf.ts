@@ -22,6 +22,8 @@ export type CamposTexto = {
   nome: string | null;
   linhaDigitavel: string | null; // só dígitos
   pixCopiaColaTexto: string | null; // Pix impresso como texto (raro)
+  /** [2026-12] CPF do titular (só dígitos; pode ser PARCIAL se o boleto mascara: "***.456.789-**" -> "456789"). */
+  cpf: string | null;
 };
 
 // Palavras que são RÓTULO, nunca parte de nome (onde o nome para).
@@ -89,6 +91,17 @@ export function extrairCamposDoTexto(linhas: string[]): CamposTexto {
     if (palavras.length >= 2) nome = palavras.join(" ");
   }
 
+  // CPF do titular: depois do rótulo "CPF" / "CPF/CNPJ" (nunca "CNPJ" sozinho: é o do emissor/beneficiário). Aceita
+  // máscara (*, x, •): fica só com os dígitos visíveis; menos de 6 dígitos não identifica ninguém.
+  let cpf: string | null = null;
+  for (const m of texto.matchAll(/\bcpf(?:\s*\/\s*cnpj)?\s*[:\-–]?\s*(?:\|\s*)?([0-9xX*•.\-/]{6,24})/gi)) {
+    const digitos = m[1]!.replace(/\D/g, "");
+    if (digitos.length >= 6 && digitos.length <= 14) {
+      cpf = digitos;
+      break;
+    }
+  }
+
   // Linha digitável: boleto bancário (47) ou concessionária (48 dígitos),
   // impressa com pontos/espaços.
   let linhaDigitavel: string | null = null;
@@ -110,6 +123,7 @@ export function extrairCamposDoTexto(linhas: string[]): CamposTexto {
     nome,
     linhaDigitavel,
     pixCopiaColaTexto: mPix ? mPix[0].replace(/\s/g, "") : null,
+    cpf,
   };
 }
 
@@ -232,6 +246,7 @@ export async function extrairCamposPorTexto(
     nome: null,
     linhaDigitavel: null,
     pixCopiaColaTexto: null,
+    cpf: null,
   };
   let algumaComTexto = false;
   const paginas = Math.min(doc.numPages, maxPaginas);
@@ -313,5 +328,6 @@ export function extrairCamposDoOcr(texto: string): CamposTexto {
     valor: valorM ? valorM[1]!.replace(/\s/g, "") : base.valor,
     linhaDigitavel: base.linhaDigitavel,
     pixCopiaColaTexto: null,
+    cpf: base.cpf,
   };
 }

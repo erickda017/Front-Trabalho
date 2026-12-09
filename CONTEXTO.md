@@ -1745,3 +1745,24 @@ disparo, e se não existe é cadastrado na hora ("é a mesma lista que uso para 
 - `POST /envios` com `telefones` (avulsos, sem cliente) continua existindo na API, mas a tela não usa mais.
 - Testes: `src/routes/clientes.disparoLista.test.js` (lista nova/existente/telefone em outro cadastro, números com/sem 9º dígito,
   idempotência, importar-lista devolvendo ids).
+
+### Planilha de Pix: casar por OS + vencimento + CPF (aba sem coluna de nome) — 2026-12
+Sintoma: "Atualizar Pix na planilha" ignorava abas ("sem coluna CLIENTE") — ex.: **PGT CLARO** (colunas `NR_CONTRATO`, `CPF`, `DAT_VENCIMENTO2`,
+sem nome) — e a aba **PGT** tem um cabeçalho antigo esquecido na linha 1 por cima do novo (colunas em outra ordem).
+- **Regra nova** (`casarPlanilhaPix.ts` **e** `integracoes/google-sheets/PixPlanilha.gs`, manter iguais): aba vale com
+  OS + VENCIMENTO + (CLIENTE **ou** CPF). Prioridade por linha: 1) OS+venc+nome; 1b) OS+venc+**CPF**; 2) OS+venc (Pix único). OS sozinha continua
+  não bastando. CPF desempata PDFs de mesma OS+vencimento e Pix diferentes (antes: "ambíguo", célula vazia).
+- **CPF tolerante** (`cpfBate`): só dígitos; vale se iguais após completar zeros à esquerda (11/14), ou se o mais curto (≥ 6 dígitos) aparece,
+  na ordem, dentro do mais longo — cobre zero à esquerda perdido pelo Excel, dígito faltando e CPF mascarado do PDF ("***.456.789-**").
+  CPF nunca é a única chave (só junto com OS + vencimento). Colunas aceitas: `CPF`, `CPF_CNPJ`, `CPF/CNPJ`, `CNPJ`, `Documento`.
+- **Cabeçalho empilhado**: se a linha logo abaixo do cabeçalho achado também é um cabeçalho completo, vale a de baixo (a que está sobre os dados).
+- Aba **"Log Pix"** (log do script) agora é ignorada também no upload manual do site (o script já a ignorava).
+- **De onde vem o CPF da extração**: lido no texto do PDF (`textoCabecalhoPdf.ts`: só após o rótulo "CPF"/"CPF/CNPJ", nunca "CNPJ" sozinho, que é do
+  emissor; só dígitos visíveis) → `pix_extracoes.cpf` (**migration-36**, rodar no Supabase; sem ela o backend grava sem o CPF) → fallback: `clientes.cpf`
+  do cliente vinculado. O Worker de OCR não devolve CPF (só texto digital/OCR local). **Extrações antigas não têm CPF** — para elas vale OS + vencimento (regra 2);
+  para ganhar o CPF é preciso reenviar os PDFs em /pix.
+- **Dado pessoal**: o CPF é guardado só com os dígitos que aparecem no PDF (podem ser parciais) e vai para o Apps Script (a planilha já tem CPF). A lista crua
+  continua NÃO guardando CPF (decisão antiga mantida).
+- **Ação manual obrigatória**: reimplantar o Apps Script no Google (colar o novo `PixPlanilha.gs` e "Implantar > Gerenciar implantações > Nova versão"), senão
+  o botão "Atualizar Pix na planilha" (que roda no script) continua com a regra antiga. O upload manual no site já usa a regra nova.
+- Testes: `casarPlanilhaPix.check.ts` (+PGT CLARO, cabeçalho empilhado), `PixPlanilha.check.mjs`, `textoCabecalhoPdf.check.ts`, backend `extracoesPlanilha.test.js`.

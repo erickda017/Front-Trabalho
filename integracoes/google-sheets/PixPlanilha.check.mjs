@@ -141,4 +141,44 @@ const post = (ctx, corpo) => ctx.doPost({ postData: { contents: JSON.stringify({
   assert.equal(r.resumo.preenchidas, 0);
   assert.equal(ss.sheets[0].grade[1][3] ?? "", "");
 }
+// [2026-12] Planilha SEM coluna de nome ("PGT CLARO"): CPF no lugar, tolerando dígitos faltando / PDF mascarado.
+{
+  const { ss, ctx } = carregar({
+    "PGT CLARO": [
+      ["OPERADORA", "NR_CONTRATO", "CPF", "DAT_VENCIMENTO2", "PIX"],
+      ["CLARO FENIX", "1091785", "1968029206", "10/11/2026", ""], // zero à esquerda perdido
+      ["CLARO FENIX", "777", "55555555555", "10/11/2026", ""], // 2 PDFs: o CPF desempata
+      ["CLARO FENIX", "888", "66666666666", "10/11/2026", ""], // 2 PDFs, CPF não bate: ambíguo
+    ],
+  });
+  const ext = [
+    { codigo: "1091785", vencimento: "10/11/2026", nome: null, arquivo: "a.pdf", pix_code: "000201A", cpf: "019.680.292-06" },
+    { codigo: "777", vencimento: "10/11/2026", nome: null, arquivo: "c1.pdf", pix_code: "000201C1", cpf: "***.111.111-**" },
+    { codigo: "777", vencimento: "10/11/2026", nome: null, arquivo: "c2.pdf", pix_code: "000201C2", cpf: "***.555.555-**" },
+    { codigo: "888", vencimento: "10/11/2026", nome: null, arquivo: "d1.pdf", pix_code: "000201D1", cpf: "***.111.111-**" },
+    { codigo: "888", vencimento: "10/11/2026", nome: null, arquivo: "d2.pdf", pix_code: "000201D2", cpf: "***.222.222-**" },
+  ];
+  const r = post(ctx, { acao: "aba", nome: "PGT CLARO", extracoes: ext });
+  assert.equal(r.ok, true, r.erro);
+  const g = ss.sheets[0].grade;
+  assert.equal(g[1][4], "000201A");
+  assert.equal(g[2][4], "000201C2", "CPF desempata");
+  assert.ok(!g[3][4], "ambíguo continua vazio");
+  assert.equal(r.resumo.preenchidas, 2);
+  assert.equal(r.resumo.divergentes, 1);
+  assert.equal(r.resumo.abas.length, 1, "aba sem nome mas com CPF é processada");
+}
+// Cabeçalho antigo esquecido em cima do novo (aba "PGT" real): vale o de baixo.
+{
+  const { ss, ctx } = carregar({
+    PGT: [
+      ["OPERADORA", "DT_HAB", "OS", "CLIENTE", "CPF_CNPJ", "VENDEDOR", "EQUIPE", "VALOR", "VENCIMENTO", "COD PIX"],
+      ["OPERADORA", "NR_CONTRATO", "CPF", "NOME DO CLIENTE", "DT_INSTALACAO", "MES", "DAT_VENCIMENTO", "VALOR", "DAT_PRAZO", "PIX"],
+      ["CLARO BG", "1192392", "27707002865", "SANDRA VIEIRA DE LIMA", "14/10/2026", "10", "05/11/2026", "39.61", "05/12/2026", ""],
+    ],
+  });
+  const r = post(ctx, { acao: "aba", nome: "PGT", extracoes: [{ codigo: "1192392", vencimento: "05/11/2026", nome: "SANDRA VIEIRA DE LIMA", arquivo: "s.pdf", pix_code: "000201S" }] });
+  assert.equal(r.resumo.preenchidas, 1, JSON.stringify(r.resumo));
+  assert.equal(ss.sheets[0].grade[2][9], "000201S");
+}
 console.log("PixPlanilha: ok");
