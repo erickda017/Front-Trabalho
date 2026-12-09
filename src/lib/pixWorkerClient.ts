@@ -22,13 +22,17 @@
 // de pixExtractor.ts porque este projeto roda com SSR (TanStack
 // Start/Nitro) -- ver comentário lá.
 import { extrairPixLocal, extrairPixEmLotes } from "@/lib/pixExtractor";
-import { extrairCamposDoBoleto, type RespostaWorkerBruta } from "@/lib/camposBoleto";
+import { extrairCamposDoBoleto, type ModoWorker, type RespostaWorkerBruta } from "@/lib/camposBoleto";
 import type { AmbienteOcr } from "@/lib/ocrLocal";
 export { extrairPixEmLotes };
 
 const WORKER_URL =
-  (import.meta.env.VITE_WORKER_URL as string | undefined) ||
+  (import.meta.env["VITE_WORKER_URL"] as string | undefined) ||
   "https://processo-de-pdf.erickramiro2010.workers.dev";
+
+// [2026-12] Papel do Worker externo (OCR.space): "reserva" (padrão) = só se o OCR local não achar Código/vencimento;
+// "complemento" = também tenta completar valor/linha digitável (que o OCR local não lê); "desligado" = nunca chama.
+const MODO_WORKER = ((import.meta.env["VITE_WORKER_MODO"] as string | undefined) ?? "reserva") as ModoWorker;
 
 // Limite real do Worker/OCR.space (ver worker.js: OCR_SPACE_LIMIT_BYTES).
 const LIMITE_BYTES_WORKER = 1 * 1024 * 1024; // 1MB
@@ -52,6 +56,8 @@ export type DadosPix = {
   codigo: string | null; // "Código" do cabeçalho, ex "010/022067040"
   nome: string | null; // nome do titular lido no cabeçalho (best-effort)
   cpf: string | null; // [2026-12] CPF do titular (só dígitos; pode ser parcial) -- casa planilhas sem coluna de nome
+  // [2026-12] Por que faltou Código/vencimento (ver motivoDaLeitura em camposBoleto.ts); null = os dois foram lidos.
+  leituraMotivo: string | null;
 };
 
 type CamposOcr = {
@@ -62,6 +68,7 @@ type CamposOcr = {
   codigo: string | null;
   nome: string | null;
   cpf: string | null;
+  motivoLeitura: string | null;
 };
 
 
@@ -141,8 +148,16 @@ async function chamarWorker(doc: any, numeroPagina: number, nomeArquivo: string)
   return comTimeout(chamada, TIMEOUT_POR_PAGINA_MS, { status: "timeout", json: null });
 }
 
-// OCR local (fallback): Tesseract.js carregado só quando o Worker falha pela
-// 1ª vez -- quem nunca precisa do fallback não baixa nada.
+// OCR local (principal): Tesseract.js carregado sob demanda. [2026-12] Worker, motor WASM e modelo de português vêm do PRÓPRIO
+// site (public/tesseract/, copiado por scripts/copiar-tesseract.mjs) -- sem jsDelivr no caminho. Se esses arquivos não existirem
+// (build sem a cópia), cai no CDN como antes.
+const OCR_PROPRIO = {
+  workerPath: "/tesseract/worker.min.js",
+  corePath: "/tesseract/core",
+  langPath: "/tesseract/lang",
+};
+const OCR_CDN = { langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/por/4.0.0_best_int" };
+
 const ambienteOcrNavegador = async (): Promise<AmbienteOcr> => {
   const { createWorker, PSM } = await import("tesseract.js");
   return {
@@ -154,8 +169,14 @@ const ambienteOcrNavegador = async (): Promise<AmbienteOcr> => {
     },
     paraImagem: (canvas) => canvas,
     // Mesmo modelo usado na validação com os 95 PDFs reais (português, ~1,4MB, cacheado pelo navegador).
-    criarWorkerTesseract: () =>
-      createWorker("por", 1, { langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/por/4.0.0_best_int", logger: () => {} }),
+    criarWorkerTesseract: async () => {
+      try {
+        return await createWorker("por", 1, { ...OCR_PROPRIO, logger: () => {} });
+      } catch (err) {
+        console.warn("[pixWorkerClient] OCR do próprio site indisponível; tentando o CDN:", (err as Error).message);
+        return createWorker("por", 1, { ...OCR_CDN, logger: () => {} });
+      }
+    },
     PSM: { AUTO: PSM.AUTO, SPARSE_TEXT: PSM.SPARSE_TEXT, SINGLE_LINE: PSM.SINGLE_LINE },
   };
 };
@@ -165,13 +186,14 @@ async function extrairCamposOcr(arquivo: File | Blob, nomeArquivo: string): Prom
   try {
     const pdfjsLib = await carregarPdfjs();
     doc = await pdfjsLib.getDocument({ data: await arquivo.arrayBuffer() }).promise;
-    const { campos, fonteCodigo } = await extrairCamposDoBoleto(doc, nomeArquivo, {
+    const { campos, fontes, motivo } = await extrairCamposDoBoleto(doc, nomeArquivo, {
       chamarWorker: (d, p) => chamarWorker(d, p, nomeArquivo),
       ambienteOcr: ambienteOcrNavegador,
+      modoWorker: MODO_WORKER,
       log: (nivel, msg) => console[nivel](msg),
     });
-    if (fonteCodigo && fonteCodigo !== "worker") console.info(`[pixWorkerClient] código lido por fallback (${fonteCodigo}).`);
-    return campos;
+    console.info(`[pixWorkerClient] ${nomeArquivo}: código=${fontes.codigo ?? "—"} vencimento=${fontes.vencimento ?? "—"}${motivo ? ` (${motivo})` : ""}`);
+    return campos ? { ...campos, motivoLeitura: motivo } : { pixCopiaColaTexto: null, valor: null, vencimento: null, linhaDigitavel: null, codigo: null, nome: null, cpf: null, motivoLeitura: motivo };
   } catch (err) {
     console.error("[pixWorkerClient] erro ao extrair campos do PDF:", (err as Error).message);
     return null;
@@ -211,6 +233,7 @@ export async function extrairDadosPix(arquivo: File | Blob, nomeArquivo = "bolet
     codigo: camposOcr?.codigo ?? null,
     nome: camposOcr?.nome ?? null,
     cpf: camposOcr?.cpf ?? null,
+    leituraMotivo: camposOcr?.motivoLeitura ?? (camposOcr ? null : "codigo_e_vencimento_nao_lidos;leitura_falhou"),
   };
 }
 

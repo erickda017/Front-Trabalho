@@ -266,6 +266,8 @@ export type PixExtracao = {
   /** [2026-12] "Código" (= OS da planilha) e nome lidos do PDF; null = não foi lido. */
   codigo?: string | null;
   nome?: string | null;
+  /** [2026-12] Por que faltou Código/vencimento (códigos separados por ";"); null/ausente = lidos. */
+  leitura_motivo?: string | null;
   erro: string | null;
   criado_em: string;
 };

@@ -7,3 +7,6 @@ dist/
 # Planilhas de cliente (dados pessoais) não vão pro repositório
 *.xlsx
 *.xls
+
+# OCR local servido do próprio site (gerado por scripts/copiar-tesseract.mjs)
+public/tesseract/

@@ -1806,3 +1806,19 @@ Relato: PDF subido por /pix, OS/vencimento/nome certos na planilha e mesmo assim
 
 - **[2026-12] /pix: coluna "Vencimento"** (vencimento lido do boleto, em destaque; "não lido" em amarelo quando não foi lido). O Código (OS) continua em linha pequena sob o nome do arquivo.
   Os dois são o que a planilha usa para casar (OS igual + vencimento exatamente igual).
+
+### Leitura própria do cabeçalho do boleto — Fase 1 — 2026-12
+Relato: PDFs subidos saíam sem OS e/ou sem vencimento (caso "Sônia": OS sem vencimento); a leitura dependia do Worker externo (OCR.space: limite/instabilidade).
+Spec: `docs/superpowers/specs/2026-12-09-leitura-propria-fase1-design.md`.
+- **Bug de desenho achado**: `extrairCamposDoBoleto` retornava assim que o Worker achava o Código; se o vencimento não vinha, nenhuma outra etapa o tentava.
+- **Nova ordem** (`camposBoleto.ts`): texto embutido → **OCR local** (principal; 95/95 Códigos, 92/95 vencimentos, 0 errados nos 95 PDFs reais) → Worker (**reserva**).
+  **Junção por campo**: cada etapa só preenche o que falta; campo lido não é sobrescrito. Worker só se faltar Código/vencimento. `VITE_WORKER_MODO`: `reserva` (padrão),
+  `complemento` (também valor/linha digitável, 1 tentativa) ou `desligado`.
+- **OCR sem CDN**: `scripts/copiar-tesseract.mjs` (roda em `dev`/`build`) copia worker + motor WASM LSTM + `por.traineddata.gz` para `public/tesseract/` (gitignored, ~13MB, o navegador baixa só
+  1 motor + o modelo uma vez). Valida no Chromium: 0 requisições ao jsDelivr. Cai no CDN só se os arquivos não existirem. Dependência nova: `@tesseract.js-data/por` (dev).
+- **Motivo da falha**: `motivo` = `codigo_nao_lido` | `vencimento_nao_lido` | `codigo_e_vencimento_nao_lidos` (+ `;ocr_local_indisponivel`, `;worker_falhou`) → `POST /boletos/salvar-pix`
+  (`leituraMotivo`) → `pix_extracoes.leitura_motivo` (**migration-37**, opcional; o backend grava sem ela se a coluna não existir) → tela /pix mostra o motivo em amarelo.
+  `ocrLocal.lerCabecalhoPorOcr` agora lança se o Tesseract não carregar.
+- **Limite**: o OCR local não lê valor nem linha digitável; em `reserva`, quando o OCR local resolve sozinho, esses campos ficam vazios (use `complemento` se precisar deles).
+- **Não validado com os PDFs reais deste caso** (não recebi o da Sônia): validado com fakes/testes, e o carregamento do OCR do próprio site no Chromium. Para validar de verdade: reenviar os PDFs em /pix.
+- Fase 2 (pendente): medir, desligar o Worker, OCR em paralelo (2–3 leitores), ler valor/linha digitável localmente.

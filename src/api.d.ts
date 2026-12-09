@@ -169,6 +169,7 @@ declare module "@/api" {
         codigo?: string | null | undefined;
         nome?: string | null | undefined;
         cpf?: string | null | undefined;
+        leituraMotivo?: string | null | undefined;
       }) => Promise<PixExtracao>;
       extrairDoPdf: (file: File) => Promise<DadosPix | null>;
     };
