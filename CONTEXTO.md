@@ -1766,3 +1766,19 @@ sem nome) — e a aba **PGT** tem um cabeçalho antigo esquecido na linha 1 por 
 - **Ação manual obrigatória**: reimplantar o Apps Script no Google (colar o novo `PixPlanilha.gs` e "Implantar > Gerenciar implantações > Nova versão"), senão
   o botão "Atualizar Pix na planilha" (que roda no script) continua com a regra antiga. O upload manual no site já usa a regra nova.
 - Testes: `casarPlanilhaPix.check.ts` (+PGT CLARO, cabeçalho empilhado), `PixPlanilha.check.mjs`, `textoCabecalhoPdf.check.ts`, backend `extracoesPlanilha.test.js`.
+
+### Correção: aba com vários cabeçalhos ("PGT") lida errada pelo "cabeçalho empilhado" — 2026-12
+Achado ao conferir o relatório CSV do botão "Atualizar Pix" com a planilha: a aba **PGT** tem **3 cabeçalhos com colunas em ordem diferente** — linha 1
+(antigo, esquecido), linha 2 (`NR_CONTRATO, CPF, NOME DO CLIENTE…`, vale para as linhas 3-41) e linha 46 (`contrato, CLIENTE, VENCIMENTO, Código PIX…`, vale
+para as linhas 47+). A regra "cabeçalho empilhado" da rodada anterior aplicava o cabeçalho da linha 2 à aba inteira: 210 de 249 linhas da PGT foram lidas com a
+coluna errada (OS = data de ativação, vencimento vazio) e saíram como "sem PDF extraído". Nada foi gravado errado na planilha (as células ocupadas não são
+sobrescritas), mas 210 linhas ficaram sem processar e o relatório trouxe OS inválidas (ex.: `2720260000000300`).
+- **Correção** (`casarPlanilhaPix.ts` **e** `PixPlanilha.gs`): a aba é varrida INTEIRA em **blocos de cabeçalho** — cada linha com OS + VENCIMENTO + (CLIENTE ou CPF) abre
+  um bloco que vale até o próximo cabeçalho; cabeçalhos em linhas seguidas são um só (vale o de baixo). Cada bloco acha a sua própria coluna de Pix.
+  Resultado na planilha real: PGT lê as 249 linhas certas (221 já com Pix, 19 com anotação, 9 sem extração), PGT CLARO 225 linhas — idêntico ao relatório.
+- **Coluna de Pix**: passa a valer se for só Pix/vazia **ou** se ≥ 2/3 dos preenchidos forem Pix (a PGT tem 23 Pix e 7 anotações "pago cli"/"Renegociacao" na coluna
+  PIX; antes isso criava uma coluna "COD PIX" nova e espalhava os Pix). Anotações nunca são sobrescritas. Coluna sem nenhum Pix e com outro texto continua não valendo.
+- Relatório: a coluna Cliente de abas sem nome mostra o CPF **mascarado** (`CPF …1234`), pois o CSV é compartilhado.
+- **Reimplantar o Apps Script de novo** (nova versão) para valer no botão.
+- Leitura do relatório de 474 linhas: PGT CLARO — todas as 225 linhas batem com a planilha (linha/OS/vencimento); 71 preenchidas só por OS + vencimento (as extrações ainda
+  não têm CPF); 33 "OS bate, vencimento não" = 25 PDFs de mês anterior + 15 PDFs sem vencimento lido (reenviar em /pix para ganhar vencimento/CPF).

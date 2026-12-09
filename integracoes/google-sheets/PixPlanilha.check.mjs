@@ -181,4 +181,33 @@ const post = (ctx, corpo) => ctx.doPost({ postData: { contents: JSON.stringify({
   assert.equal(r.resumo.preenchidas, 1, JSON.stringify(r.resumo));
   assert.equal(ss.sheets[0].grade[2][9], "000201S");
 }
+// [2026-12] Aba com vários blocos (cada um com seu cabeçalho e colunas em outra ordem) -- aba "PGT" real.
+{
+  const { ss, ctx } = carregar({
+    PGT: [
+      ["OPERADORA", "DT_HAB", "OS", "CLIENTE", "CPF_CNPJ", "VENCIMENTO", "COD PIX"],
+      ["OPERADORA", "NR_CONTRATO", "CPF", "NOME DO CLIENTE", "DAT_VENCIMENTO", "PIX"],
+      ["CLARO BG", "1192392", "27707002865", "SANDRA VIEIRA DE LIMA", "05/11/2026", ""],
+      ["CLARO BG", "2000001", "11111111111", "ANA", "05/11/2026", "000201JA-TINHA"],
+      ["CLARO BG", "2000002", "22222222222", "BIA", "05/11/2026", "pago cli"],
+      ["CLARO BG", "2000003", "33333333333", "CIA", "05/11/2026", "000201OUTRO1"],
+      ["CLARO BG", "2000004", "44444444444", "DIA", "05/11/2026", "000201OUTRO2"],
+      [],
+      ["Operadora", "DT_ATIVAÇÃO", "contrato", "CLIENTE", "VENCIMENTO", "Código PIX"],
+      ["DESKTOP", "27/10/2026", "3003539", "Suzanne Caetano da Silva", "08/11/2026", ""],
+      ["DESKTOP", "27/10/2026", "3004221", "Michel Machado", "08/11/2026", "000201DESK"],
+    ],
+  });
+  const r = post(ctx, { acao: "aba", nome: "PGT", extracoes: [
+    { codigo: "1192392", vencimento: "05/11/2026", nome: "SANDRA VIEIRA DE LIMA", arquivo: "s.pdf", pix_code: "000201S" },
+    { codigo: "3003539", vencimento: "08/11/2026", nome: "Suzanne Caetano da Silva", arquivo: "z.pdf", pix_code: "000201SUZ" },
+  ] });
+  const g = ss.sheets[0].grade;
+  assert.equal(g[2][5], "000201S");
+  assert.equal(g[4][5], "pago cli", "anotação preservada");
+  assert.equal(g[9][5], "000201SUZ", "bloco C com o próprio cabeçalho");
+  assert.equal(g[0].length, 7, "não criou coluna nova");
+  assert.equal(r.resumo.preenchidas, 2, JSON.stringify(r.resumo));
+  assert.equal(r.resumo.linhas, 7);
+}
 console.log("PixPlanilha: ok");

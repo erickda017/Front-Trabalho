@@ -273,4 +273,36 @@ const r9 = preencherPixNoWorkbook(wb9, [
 ]);
 assert.equal(r9.preenchidas, 1, "cabeçalho empilhado: usa a linha de baixo");
 assert.equal(ws9["J3"]?.v, "00020101PIX-S");
+
+// ---- [2026-12] Aba com VÁRIOS blocos, cada um com seu cabeçalho e colunas em outra ordem (aba "PGT" real) ----
+const wb10 = XLSX.utils.book_new();
+const ws10 = XLSX.utils.aoa_to_sheet([
+  ["OPERADORA", "DT_HAB", "OS", "CLIENTE", "CPF_CNPJ", "VENCIMENTO", "COD PIX"], // cabeçalho antigo esquecido (linha 1)
+  ["OPERADORA", "NR_CONTRATO", "CPF", "NOME DO CLIENTE", "DAT_VENCIMENTO", "PIX"], // bloco B (linhas 3-5)
+  ["CLARO BG", "1192392", "27707002865", "SANDRA VIEIRA DE LIMA", "05/11/2026", ""],
+  ["CLARO BG", "2000001", "11111111111", "ANA", "05/11/2026", "00020101JA-TINHA"],
+  ["CLARO BG", "2000002", "22222222222", "BIA", "05/11/2026", "pago cli"], // anotação: não é sobrescrita, e não vira outra coluna
+  ["CLARO BG", "2000003", "33333333333", "CIA", "05/11/2026", "00020101OUTRO1"],
+  ["CLARO BG", "2000004", "44444444444", "DIA", "05/11/2026", "00020101OUTRO2"],
+  [],
+  ["Operadora", "DT_ATIVAÇÃO", "contrato", "CLIENTE", "VENCIMENTO", "Código PIX"], // bloco C (cabeçalho no meio da aba)
+  ["DESKTOP", "27/10/2026", "3003539", "Suzanne Caetano da Silva", "08/11/2026", ""],
+  ["DESKTOP", "27/10/2026", "3004221", "Michel Machado", "08/11/2026", "00020101DESK"],
+]);
+XLSX.utils.book_append_sheet(wb10, ws10, "PGT");
+const r10 = preencherPixNoWorkbook(wb10, [
+  { arquivo: "SANDRA VIEIRA DE LIMA.pdf", nome: "SANDRA VIEIRA DE LIMA", codigo: "1192392", vencimento: "05/11/2026", pix_code: "00020101PIX-S" },
+  { arquivo: "Suzanne.pdf", nome: "Suzanne Caetano da Silva", codigo: "3003539", vencimento: "08/11/2026", pix_code: "00020101PIX-SUZ" },
+  { arquivo: "x.pdf", nome: "ANA", codigo: "2000002", vencimento: "05/11/2026", pix_code: "00020101PIX-BIA" },
+]);
+assert.equal(ws10["F3"]?.v, "00020101PIX-S", "bloco B: coluna PIX (a maioria é Pix, 1 anotação não a desqualifica)");
+assert.equal(ws10["F5"]?.v, "pago cli", "anotação preservada");
+assert.equal(ws10["F10"]?.v, "00020101PIX-SUZ", "bloco C: lido com o PRÓPRIO cabeçalho (contrato na coluna C), Pix na coluna F");
+assert.equal(ws10["F11"]?.v, "00020101DESK");
+assert.equal(r10.escritas.filter((e) => e.valor === "COD PIX").length, 0, "não criou coluna nova");
+assert.equal(r10.detalhes.find((d) => d.linha === 10)?.os, "3003539");
+assert.equal(r10.detalhes.find((d) => d.linha === 10)?.status, "preenchida");
+assert.equal(r10.detalhes.find((d) => d.linha === 5)?.status, "ocupada");
+assert.equal(r10.preenchidas, 2);
+assert.equal(r10.linhas, 7);
 console.log("casarPlanilhaPix: ok");
