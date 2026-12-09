@@ -30,6 +30,8 @@ var NOME_ABA_LOG = 'Log Pix';
 var COL_OS = [/^os$/, /^o s$/, /^n os$/, /^num(ero)? (da )?os$/, /^cod(igo)? os$/, /ordem( de)? servico/, /^n[rm] contrato$/, /^(num(ero)? )?contrato$/];
 var COL_NOME = [/^cliente$/, /^nome$/, /^nome (do )?cliente$/, /^titular$/, /razao social/];
 // [2026-12] Planilha sem nome (ex.: "PGT CLARO") identifica o cliente pelo CPF (mesma regra de casarPlanilhaPix.ts).
+// [2026-12] Coluna que diz se a linha é FPD ou SPD (na planilha: "SAFRA").
+var COL_TIPO = [/^safra$/, /^tipo( de)? fatura$/, /^fpd spd$/];
 var COL_CPF = [/^cpf$/, /^cpf cnpj$/, /^cnpj cpf$/, /^cpf ou cnpj$/, /^cpf cliente$/, /^cnpj$/, /^documento$/, /^doc$/];
 var COL_VENC = [/^vencimento$/, /^venc$/, /^dt venc/, /^data (de )?venc/, /^vencto$/, /^dat(a)? (de )?venc/];
 var COL_PIX = [/^cod pix$/, /^pix$/, /codigo.*pix/, /chave.*pix/, /pix.*copia/];
@@ -137,6 +139,17 @@ function cpfBate(cpfPlanilha, cpfExtraido) {
   return i === curto.length;
 }
 
+// "2026-11-10" -> "2026-10-10" (mesmo dia no mês anterior; dia 31 vira o último dia do mês anterior).
+function mesAnteriorIso(iso) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return '';
+  var ano = Number(m[1]), mes = Number(m[2]) - 1;
+  if (mes === 0) { mes = 12; ano -= 1; }
+  var dia = Math.min(Number(m[3]), new Date(Date.UTC(ano, mes, 0)).getUTCDate());
+  var dois = function (n) { return (n < 10 ? '0' : '') + n; };
+  return ano + '-' + dois(mes) + '-' + dois(dia);
+}
+
 function novoResumo(extracoes) {
   return {
     abas: [], puladas: [], linhas: 0, preenchidas: 0, jaTinhamPix: 0, semExtracao: 0, divergentes: 0,
@@ -175,7 +188,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
   var lerCabecalho = function (rr) {
     var lin = [];
     for (var cc = 0; cc < largura; cc++) lin[cc] = normalizar((valores[rr] || [])[cc]);
-    return { linha: lin, o: acharColuna(lin, COL_OS), n: acharColuna(lin, COL_NOME), cp: acharColuna(lin, COL_CPF), v: acharColuna(lin, COL_VENC) };
+    return { linha: lin, o: acharColuna(lin, COL_OS), n: acharColuna(lin, COL_NOME), cp: acharColuna(lin, COL_CPF), v: acharColuna(lin, COL_VENC), t: acharColuna(lin, COL_TIPO) };
   };
   var blocos = [];
   var anteriorEraCabecalho = false;
@@ -183,7 +196,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     var h = lerCabecalho(r);
     var falta = [h.o === -1 && 'OS', h.n === -1 && h.cp === -1 && 'CLIENTE (ou CPF)', h.v === -1 && 'VENCIMENTO'].filter(Boolean);
     if (!falta.length) {
-      var novoBloco = { r0: r, rFim: totalLinhas - 1, cabecalho: h.linha, colOs: h.o, colNome: h.n, colCpf: h.cp, colVenc: h.v };
+      var novoBloco = { r0: r, rFim: totalLinhas - 1, cabecalho: h.linha, colOs: h.o, colNome: h.n, colCpf: h.cp, colVenc: h.v, colTipo: h.t };
       if (anteriorEraCabecalho) blocos[blocos.length - 1] = novoBloco; else blocos.push(novoBloco);
       anteriorEraCabecalho = true;
       continue;
@@ -198,7 +211,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
   }
 
   blocos.forEach(function (bloco) {
-  var r0 = bloco.r0, rFim = bloco.rFim, cabecalho = bloco.cabecalho, colOs = bloco.colOs, colNome = bloco.colNome, colCpf = bloco.colCpf, colVenc = bloco.colVenc;
+  var r0 = bloco.r0, rFim = bloco.rFim, cabecalho = bloco.cabecalho, colOs = bloco.colOs, colNome = bloco.colNome, colCpf = bloco.colCpf, colVenc = bloco.colVenc, colTipo = bloco.colTipo;
 
   // Entre as colunas com nome de Pix, usa a 1ª que só tem Pix (ou está
   // vazia). Assim a "COD PIX" criada numa execução anterior é reaproveitada,
@@ -259,6 +272,21 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     if (!candidatas) { resumo.semExtracao++; detalhe('sem_extracao', 'nenhum PDF extraído com essa OS no "Código"'); continue; }
 
     var mesmoVenc = venc ? candidatas.filter(function (e) { return textoParaIso(e.vencimento) === venc; }) : [];
+    // [2026-12] Fallbacks (só quando NENHUM PDF tem o vencimento exato), sempre sinalizados no relatório -- mesma regra de
+    // casarPlanilhaPix.ts: a) linha SPD: fatura do MÊS ANTERIOR ao vencimento da planilha; b) PDF sem vencimento lido, mas nome OU CPF batem.
+    var sufixo = '';
+    var ehSpd = colTipo !== -1 && normalizar(linhaVals[colTipo]) === 'spd';
+    if (!mesmoVenc.length && venc && ehSpd) {
+      var anterior = mesAnteriorIso(venc);
+      mesmoVenc = anterior ? candidatas.filter(function (e) { return textoParaIso(e.vencimento) === anterior; }) : [];
+      if (mesmoVenc.length) sufixo = ' (SPD: fatura do mês anterior ao vencimento da planilha)';
+    }
+    if (!mesmoVenc.length) {
+      mesmoVenc = candidatas.filter(function (e) {
+        return !textoParaIso(e.vencimento) && ((colNome !== -1 && nomeBate(nome, e)) || (colCpf !== -1 && cpfBate(cpfPlanilha, e.cpf)));
+      });
+      if (mesmoVenc.length) sufixo = ' (vencimento do PDF não lido)';
+    }
     var porNome = null;
     if (colNome !== -1) for (var i = 0; i < mesmoVenc.length; i++) if (nomeBate(nome, mesmoVenc[i])) { porNome = mesmoVenc[i]; break; }
     var porCpf = null;
@@ -267,7 +295,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     mesmoVenc.forEach(function (e) { pixDistintos[e.pix_code] = true; });
     var qtdPix = Object.keys(pixDistintos).length;
     var certa = porNome || porCpf || (qtdPix === 1 ? mesmoVenc[0] : null);
-    var criterio = porNome ? 'OS + vencimento + nome' : porCpf ? 'OS + vencimento + CPF' : 'OS + vencimento';
+    var criterio = (porNome ? 'OS + vencimento + nome' : porCpf ? 'OS + vencimento + CPF' : 'OS + vencimento') + sufixo;
 
     if (!certa && qtdPix > 1) {
       resumo.divergentes++;
