@@ -38,6 +38,7 @@ import type { PixExtracao, PixExtracaoStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { formatarDataHoraAbsoluta } from "@/lib/format";
 import { paraBr, paraIsoDataHora } from "@/lib/dataBr";
+import { descreverMotivoLeitura } from "@/lib/motivoLeitura";
 
 function normalizarBusca(v: unknown): string {
   return String(v ?? "")
@@ -452,6 +453,7 @@ function Pix() {
             codigo: dados.codigo,
             nome: dados.nome,
             cpf: dados.cpf,
+            leituraMotivo: dados.leituraMotivo,
           });
         }
 
@@ -914,6 +916,10 @@ function Pix() {
                               Código: {e.codigo ? e.codigo.replace(/^.*\//, "").replace(/^0+/, "") : "não lido"}
                               {!e.codigo && " — não vai casar na planilha"}
                             </p>
+                          )}
+                          {/* [2026-12] Por que faltou Código/vencimento (OCR local indisponível, Worker falhou...). */}
+                          {e.pix_code && descreverMotivoLeitura(e.leitura_motivo) && (
+                            <p className="text-warning mt-0.5 text-[11px]">{descreverMotivoLeitura(e.leitura_motivo)}</p>
                           )}
                         </td>
                         <td className="td-cell">

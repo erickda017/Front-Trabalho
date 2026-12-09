@@ -1,26 +1,22 @@
-// [2026-10] Orquestra a leitura dos campos do cabeçalho do boleto (Código,
-// vencimento, nome, valor, linha digitável). Ordem, a pedido do operador:
+// [2026-12] REESCRITO (Fase 1 da "leitura própria"): Orquestra a leitura dos campos do cabeçalho do boleto (Código,
+// vencimento, nome, valor, linha digitável), SEM depender de serviço externo para o essencial.
 //
-//   1. WORKER `processo-de-pdf` (OCR.space) -- SEMPRE primeiro, é o principal.
-//      Até 3 tentativas (espera 2s e 5s) em falha de rede / 429 / 5xx /
-//      timeout. Página 1 e, se não achar o Código, página 2 (a 1ª às vezes é
-//      propaganda).
-//   2. Só se o Worker falhou ou não achou o Código:
-//      a. texto embutido no PDF (PDF digital; instantâneo) -- textoCabecalhoPdf.ts
-//      b. OCR local no navegador (PDF imagem, ex. todos os da Claro) -- ocrLocal.ts
-//   O que o Worker leu tem prioridade; o fallback só preenche o que faltou.
+//   1. TEXTO EMBUTIDO no PDF (instantâneo; só PDFs digitais) -- textoCabecalhoPdf.ts
+//   2. OCR LOCAL no navegador (Tesseract.js, servido do próprio site) -- ocrLocal.ts. É o principal para PDF imagem
+//      (todos os da Claro): nos 95 PDFs reais, 95/95 Códigos e 92/95 vencimentos certos, 0 errados.
+//   3. WORKER externo `processo-de-pdf` (OCR.space) -- só RESERVA, e só se ainda faltar Código ou vencimento
+//      (ou, no modo "complemento", também valor/linha digitável). Pode ser desligado de vez (VITE_WORKER_MODO=desligado).
 //
-// [2026-10] Antes desta versão a ordem estava invertida (texto local
-// primeiro) e havia uma "pausa de 60s" do Worker após 3 falhas: num lote
-// grande, 3 demoras seguidas do OCR.space desligavam o Worker e TODOS os
-// PDFs seguintes ficavam sem Código (relatado: "no F12 o worker não tá
-// sendo usado"). A pausa foi removida.
+// JUNÇÃO POR CAMPO: cada etapa só preenche o que ainda está vazio; um campo já lido nunca é sobrescrito. Antes, o leitor
+// PARAVA ao achar o Código no Worker -- se o vencimento não vinha, ele nunca era tentado pelas outras etapas (bug da "Sônia":
+// saiu com OS e sem vencimento). Agora falta vencimento => próxima etapa tenta só ele.
 //
-// Separado de pixWorkerClient.ts (que só liga isto ao navegador) pra poder
-// ser testado em Node com os PDFs reais e o Worker real -- ver
-// camposBoleto.check.ts.
+// Cada resultado traz DE ONDE veio cada campo (`fontes`) e o MOTIVO quando faltou Código/vencimento (`motivo`) -- a tela de
+// Pix mostra isso em vez de um "não lido" seco.
+//
+// Separado de pixWorkerClient.ts (que só liga isto ao navegador) pra poder ser testado em Node -- ver camposBoleto.check.ts.
 import { extrairCamposPorTexto } from "./textoCabecalhoPdf.ts";
-import { lerCabecalhoPorOcr, type AmbienteOcr } from "./ocrLocal.ts";
+import { lerCabecalhoPorOcr, type AmbienteOcr, type CamposOcrLocal } from "./ocrLocal.ts";
 
 export type CamposBoleto = {
   pixCopiaColaTexto: string | null;
@@ -34,10 +30,17 @@ export type CamposBoleto = {
 
 export type RespostaWorkerBruta = { status: number | "rede" | "timeout"; json: any };
 
+export type ModoWorker = "reserva" | "complemento" | "desligado";
+
 export type DepsCamposBoleto = {
   // Faz o POST pro Worker com o recorte da página `p` e devolve status + JSON.
   chamarWorker: (doc: any, p: number) => Promise<RespostaWorkerBruta | null>;
   ambienteOcr: () => Promise<AmbienteOcr>;
+  // Injeção para teste: leitor do OCR local (padrão: ocrLocal.lerCabecalhoPorOcr).
+  lerCabecalhoOcr?: (doc: any, amb: AmbienteOcr) => Promise<CamposOcrLocal | null>;
+  // "reserva" (padrão): Worker só se faltar Código/vencimento. "complemento": também para valor/linha digitável (1 tentativa,
+  // nunca atrasa nem bloqueia o essencial). "desligado": nunca chama.
+  modoWorker?: ModoWorker;
   esperar?: (ms: number) => Promise<void>;
   log?: (nivel: "info" | "warn", msg: string) => void;
 };
@@ -54,16 +57,6 @@ const vazio = (): CamposBoleto => ({
   nome: null,
   cpf: null,
 });
-
-function completar(
-  base: CamposBoleto,
-  extra: Partial<CamposBoleto> | null | undefined,
-): CamposBoleto {
-  if (!extra) return base;
-  const out = { ...base };
-  for (const k of Object.keys(out) as (keyof CamposBoleto)[]) out[k] ??= extra[k] ?? null;
-  return out;
-}
 
 function transitorio(r: RespostaWorkerBruta | null): boolean {
   if (!r) return true;
@@ -86,12 +79,29 @@ function camposDaResposta(r: RespostaWorkerBruta | null): CamposBoleto | null {
   };
 }
 
+export type FonteCampo = "texto" | "ocr_local" | "worker";
+
 // Resultado + de onde veio cada coisa (pra log/diagnóstico).
 export type ResultadoCampos = {
   campos: CamposBoleto | null;
-  fonteCodigo: "worker" | "texto" | "ocr_local" | null;
+  fonteCodigo: FonteCampo | null;
+  fontes: Partial<Record<keyof CamposBoleto, FonteCampo>>;
   workerFalhou: boolean;
+  ocrIndisponivel: boolean;
+  // null = Código e vencimento lidos. Senão, códigos separados por ";" -- ver `descreverMotivoLeitura`.
+  motivo: string | null;
 };
+
+const faltaEssencial = (c: CamposBoleto) => !c.codigo || !c.vencimento;
+
+export function motivoDaLeitura(
+  c: CamposBoleto,
+  { ocrIndisponivel, workerFalhou }: { ocrIndisponivel: boolean; workerFalhou: boolean },
+): string | null {
+  if (c.codigo && c.vencimento) return null;
+  const falta = !c.codigo && !c.vencimento ? "codigo_e_vencimento_nao_lidos" : !c.codigo ? "codigo_nao_lido" : "vencimento_nao_lido";
+  return [falta, ocrIndisponivel && "ocr_local_indisponivel", workerFalhou && "worker_falhou"].filter(Boolean).join(";");
+}
 
 export async function extrairCamposDoBoleto(
   doc: any,
@@ -100,65 +110,72 @@ export async function extrairCamposDoBoleto(
 ): Promise<ResultadoCampos> {
   const esperar = deps.esperar ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
   const log = deps.log ?? (() => {});
+  const modo = deps.modoWorker ?? "reserva";
   let campos = vazio();
+  const fontes: ResultadoCampos["fontes"] = {};
   let workerFalhou = false;
+  let ocrIndisponivel = false;
 
-  // 1. Worker.
-  for (let p = 1; p <= Math.min(MAX_PAGINAS_WORKER, doc.numPages); p++) {
-    let resposta: RespostaWorkerBruta | null = null;
-    for (let tentativa = 0; tentativa <= ESPERAS_RETENTATIVA_MS.length; tentativa++) {
-      resposta = await deps.chamarWorker(doc, p).catch(() => null);
-      if (!transitorio(resposta)) break;
-      if (tentativa < ESPERAS_RETENTATIVA_MS.length) {
-        log(
-          "warn",
-          `[boleto] Worker falhou (${resposta?.status ?? "erro"}) em ${nomeArquivo} pág. ${p} -- nova tentativa ${tentativa + 2}/${ESPERAS_RETENTATIVA_MS.length + 1}`,
-        );
-        await esperar(ESPERAS_RETENTATIVA_MS[tentativa]!);
+  // Só preenche o que está vazio; registra a fonte de cada campo.
+  const absorver = (extra: Partial<CamposBoleto> | null | undefined, fonte: FonteCampo) => {
+    if (!extra) return;
+    for (const k of Object.keys(campos) as (keyof CamposBoleto)[]) {
+      if (!campos[k] && extra[k]) {
+        campos[k] = extra[k] as never;
+        fontes[k] ??= fonte;
       }
     }
-    if (transitorio(resposta)) workerFalhou = true;
-    const lidos = camposDaResposta(resposta);
-    if (lidos?.codigo)
-      return { campos: completar(lidos, campos), fonteCodigo: "worker", workerFalhou };
-    campos = completar(campos, lidos);
-  }
+  };
 
-  log(
-    "info",
-    `[boleto] ${workerFalhou ? "Worker falhou" : "Worker não achou o Código"} em ${nomeArquivo} -- usando leitura local`,
-  );
-
-  // 2a. Texto embutido (PDF digital).
+  // 1. Texto embutido (PDF digital).
   try {
     const { semTexto, ...lidos } = await extrairCamposPorTexto(doc);
-    if (lidos.codigo) {
-      return {
-        campos: completar(completar(campos, { codigo: lidos.codigo }), lidos),
-        fonteCodigo: "texto",
-        workerFalhou,
-      };
-    }
-    if (!semTexto) campos = completar(campos, lidos);
+    if (!semTexto) absorver(lidos, "texto");
   } catch (err) {
     log("warn", `[boleto] leitura de texto falhou em ${nomeArquivo}: ${(err as Error).message}`);
   }
 
-  // 2b. OCR local (PDF imagem).
-  try {
-    const ocr = await lerCabecalhoPorOcr(doc, await deps.ambienteOcr());
-    if (ocr?.codigo) {
-      log("info", `[boleto] OCR local achou o Código de ${nomeArquivo}: ${ocr.codigo}`);
-      return { campos: completar(campos, ocr), fonteCodigo: "ocr_local", workerFalhou };
+  // 2. OCR local (PDF imagem).
+  if (faltaEssencial(campos)) {
+    try {
+      const ocr = await (deps.lerCabecalhoOcr ?? lerCabecalhoPorOcr)(doc, await deps.ambienteOcr());
+      absorver(ocr, "ocr_local");
+    } catch (err) {
+      ocrIndisponivel = true;
+      log("warn", `[boleto] OCR local indisponível em ${nomeArquivo}: ${(err as Error).message}`);
     }
-    campos = completar(campos, ocr);
-  } catch (err) {
-    log("warn", `[boleto] OCR local falhou em ${nomeArquivo}: ${(err as Error).message}`);
   }
 
+  // 3. Worker externo: reserva (só se faltar Código/vencimento) ou complemento (também valor/linha digitável).
+  const faltaComplemento = !campos.valor || !campos.linhaDigitavel;
+  const querWorker = modo !== "desligado" && (faltaEssencial(campos) || (modo === "complemento" && faltaComplemento));
+  if (querWorker) {
+    const tentativas = faltaEssencial(campos) ? ESPERAS_RETENTATIVA_MS.length : 0; // complemento: 1 tentativa só
+    const paginas = faltaEssencial(campos) ? Math.min(MAX_PAGINAS_WORKER, doc.numPages) : 1;
+    log("info", `[boleto] ${nomeArquivo}: ${faltaEssencial(campos) ? "faltou Código/vencimento" : "completando valor/linha digitável"} -- consultando o Worker`);
+    for (let p = 1; p <= paginas; p++) {
+      let resposta: RespostaWorkerBruta | null = null;
+      for (let tentativa = 0; tentativa <= tentativas; tentativa++) {
+        resposta = await deps.chamarWorker(doc, p).catch(() => null);
+        if (!transitorio(resposta)) break;
+        if (tentativa < tentativas) {
+          log("warn", `[boleto] Worker falhou (${resposta?.status ?? "erro"}) em ${nomeArquivo} pág. ${p} -- nova tentativa ${tentativa + 2}/${tentativas + 1}`);
+          await esperar(ESPERAS_RETENTATIVA_MS[tentativa]!);
+        }
+      }
+      if (transitorio(resposta)) workerFalhou = true;
+      absorver(camposDaResposta(resposta), "worker");
+      if (!faltaEssencial(campos)) break; // Código e vencimento lidos: não precisa da próxima página
+    }
+  }
+
+  const motivo = motivoDaLeitura(campos, { ocrIndisponivel, workerFalhou });
   return {
     campos: Object.values(campos).some(Boolean) ? campos : null,
-    fonteCodigo: null,
+    fonteCodigo: fontes.codigo ?? null,
+    fontes,
     workerFalhou,
+    ocrIndisponivel,
+    motivo,
   };
 }

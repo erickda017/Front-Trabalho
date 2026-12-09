@@ -241,10 +241,10 @@ export const api = {
     // `arquivo` é opcional (usado pra casar com um cliente pelo nome quando
     // `clienteId` não é informado). Retorna a extração salva (ver
     // backend/src/routes/boletos.routes.js).
-    salvarPix: ({ pixCopiaCola, valor, vencimento, linhaDigitavel, arquivo, clienteId, codigo, nome, cpf }) =>
+    salvarPix: ({ pixCopiaCola, valor, vencimento, linhaDigitavel, arquivo, clienteId, codigo, nome, cpf, leituraMotivo }) =>
       request('/boletos/salvar-pix', {
         method: 'POST',
-        body: JSON.stringify({ pixCopiaCola, valor, vencimento, linhaDigitavel, arquivo, clienteId, codigo, nome, cpf }),
+        body: JSON.stringify({ pixCopiaCola, valor, vencimento, linhaDigitavel, arquivo, clienteId, codigo, nome, cpf, leituraMotivo }),
       }),
     // Processa 1 PDF inteiramente no navegador (fatia + chama o Worker) e
     // devolve o resultado, sem persistir nada -- quem chama decide o que

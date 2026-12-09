@@ -289,7 +289,8 @@ async function lerPagina(amb: AmbienteOcr, pagina: any): Promise<CamposOcrLocal 
 // troca vazaria pra leitura de outro PDF.
 let fila: Promise<unknown> = Promise.resolve();
 
-// Páginas 1..3 até achar o Código. Nunca lança: erro vira null (é fallback).
+// Páginas 1..3 até achar o Código. Erro de LEITURA numa página vira null; já a falha em CARREGAR o OCR (modelo/WASM indisponível)
+// lança -- quem chama registra "ocr_local_indisponivel" em vez de achar que o PDF simplesmente não tinha Código.
 export function lerCabecalhoPorOcr(doc: any, amb: AmbienteOcr): Promise<CamposOcrLocal | null> {
   const vez = fila.then(() => lerCabecalhoPorOcrAgora(doc, amb));
   fila = vez.catch(() => null);
@@ -297,6 +298,7 @@ export function lerCabecalhoPorOcr(doc: any, amb: AmbienteOcr): Promise<CamposOc
 }
 
 async function lerCabecalhoPorOcrAgora(doc: any, amb: AmbienteOcr): Promise<CamposOcrLocal | null> {
+  await obterWorkers(amb); // lança se o Tesseract não carregar
   let melhor: CamposOcrLocal | null = null;
   for (let p = 1; p <= Math.min(MAX_PAGINAS, doc.numPages); p++) {
     try {
