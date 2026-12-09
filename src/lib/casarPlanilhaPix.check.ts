@@ -2,7 +2,7 @@
 //   node --experimental-strip-types src/lib/casarPlanilhaPix.check.ts
 import * as XLSX from "xlsx";
 import assert from "node:assert/strict";
-import { chaveOs, nomeBate, preencherPixNoWorkbook } from "./casarPlanilhaPix.ts";
+import { chaveOs, cpfBate, nomeBate, preencherPixNoWorkbook } from "./casarPlanilhaPix.ts";
 
 assert.equal(chaveOs("010/022067040"), "22067040");
 assert.equal(chaveOs("22067040"), "22067040");
@@ -120,7 +120,7 @@ assert.equal(wb2.Sheets["Com titulo"]!["D4"]?.v, "PIX-MARIA");
 // Coluna Pix já existia: escreve sem copiar estilo (mantém o da própria célula).
 assert.deepEqual(r2.escritas, [{ aba: "Com titulo", r: 3, c: 3, valor: "PIX-MARIA" }]);
 assert.deepEqual(r2.abas, ["Com titulo"]);
-assert.deepEqual(r2.puladas, [{ aba: "PROC", motivo: "sem coluna OS, CLIENTE, VENCIMENTO" }]);
+assert.deepEqual(r2.puladas, [{ aba: "PROC", motivo: "sem coluna OS, CLIENTE (ou CPF), VENCIMENTO" }]);
 // Caso real (aba Agosto): cabeçalho "COD PIX" mas a coluna guarda "PAGO
 // 14-08". Antes: tudo contava como "já tinha Pix" e nada era preenchido.
 // Agora: coluna não é sobrescrita, Pix vai pra uma COD PIX nova ao lado.
@@ -223,4 +223,54 @@ const r7 = preencherPixNoWorkbook(wb7, [
   { arquivo: "j.pdf", nome: "JOSE LIMA", codigo: "777", vencimento: "10/08/2026", pix_code: "00020101PIX-JOSE" },
 ]);
 assert.equal(r7.preenchidas, 1);
+
+// ---- [2026-12] CPF no lugar do nome (planilha sem coluna de cliente), com dígitos faltando / máscara ----
+assert.ok(cpfBate("41110136862", "411.101.368-62"), "iguais, só formatação");
+assert.ok(cpfBate("1968029206", "01968029206"), "zero à esquerda comido pelo Excel");
+assert.ok(cpfBate("0196802920", "01968029206"), "dígito final faltando");
+assert.ok(cpfBate("019680206", "01968029206"), "dígito do meio faltando");
+assert.ok(cpfBate("11196802920", "***.968.029-**"), "PDF mascarado (parte do CPF)");
+assert.ok(!cpfBate("41110136862", "27707002865"), "CPFs diferentes");
+assert.ok(!cpfBate("12345", "12345678901"), "poucos dígitos não bastam");
+assert.ok(!cpfBate("", "12345678901") && !cpfBate("12345678901", null));
+
+const wb8 = XLSX.utils.book_new();
+const ws8 = XLSX.utils.aoa_to_sheet([
+  ["OPERADORA", "NR_CONTRATO", "CPF", "DT_INSTALACAO", "DAT_VENCIMENTO2", "VALOR SPD", "OBSERVAÇÃO", "PIX"],
+  ["CLARO FENIX", "1091785", "1968029206", "07/10/2026", "10/11/2026", "129.72", "", ""], // CPF sem o zero à esquerda
+  ["CLARO FENIX", "1051818", "10674687906", "07/10/2026", "10/11/2026", "169.70", "", ""],
+  ["CLARO FENIX", "777", "55555555555", "07/10/2026", "10/11/2026", "10", "", ""], // dois PDFs: o CPF desempata
+  ["CLARO FENIX", "888", "66666666666", "07/10/2026", "10/11/2026", "10", "", ""], // dois PDFs, CPF não bate: ambíguo
+]);
+XLSX.utils.book_append_sheet(wb8, ws8, "PGT CLARO");
+const r8 = preencherPixNoWorkbook(wb8, [
+  { arquivo: "a.pdf", nome: null, codigo: "1091785", vencimento: "10/11/2026", pix_code: "00020101PIX-A", cpf: "019.680.292-06" },
+  { arquivo: "b.pdf", nome: null, codigo: "1051818", vencimento: "10/11/2026", pix_code: "00020101PIX-B" }, // PDF sem CPF: OS + vencimento único
+  { arquivo: "c1.pdf", nome: null, codigo: "777", vencimento: "10/11/2026", pix_code: "00020101PIX-C1", cpf: "***.111.111-**" },
+  { arquivo: "c2.pdf", nome: null, codigo: "777", vencimento: "10/11/2026", pix_code: "00020101PIX-C2", cpf: "***.555.555-**" },
+  { arquivo: "d1.pdf", nome: null, codigo: "888", vencimento: "10/11/2026", pix_code: "00020101PIX-D1", cpf: "***.111.111-**" },
+  { arquivo: "d2.pdf", nome: null, codigo: "888", vencimento: "10/11/2026", pix_code: "00020101PIX-D2", cpf: "***.222.222-**" },
+]);
+assert.deepEqual(r8.abas, ["PGT CLARO"], "aba sem coluna de nome, mas com CPF, é processada");
+assert.equal(ws8["H2"]?.v, "00020101PIX-A");
+assert.equal(ws8["H3"]?.v, "00020101PIX-B");
+assert.equal(ws8["H4"]?.v, "00020101PIX-C2", "CPF desempata PDFs de mesma OS + vencimento");
+assert.ok(!ws8["H5"]?.v, "ambíguo continua vazio");
+assert.equal(r8.preenchidas, 3);
+assert.equal(r8.divergentes, 1);
+assert.equal(r8.detalhes.find((d) => d.linha === 2)?.motivo.startsWith("OS + vencimento + CPF"), true);
+
+// Cabeçalho antigo esquecido em cima do novo (aba "PGT" real): vale o de baixo, que está sobre os dados.
+const wb9 = XLSX.utils.book_new();
+const ws9 = XLSX.utils.aoa_to_sheet([
+  ["OPERADORA", "DT_HAB", "OS", "CLIENTE", "CPF_CNPJ", "VENDEDOR", "EQUIPE", "VALOR", "VENCIMENTO", "COD PIX"],
+  ["OPERADORA", "NR_CONTRATO", "CPF", "NOME DO CLIENTE", "DT_INSTALACAO", "MES", "DAT_VENCIMENTO", "VALOR", "DAT_PRAZO", "PIX"],
+  ["CLARO BG", "1192392", "27707002865", "SANDRA VIEIRA DE LIMA", "14/10/2026", "10", "05/11/2026", "39.61", "05/12/2026", ""],
+]);
+XLSX.utils.book_append_sheet(wb9, ws9, "PGT");
+const r9 = preencherPixNoWorkbook(wb9, [
+  { arquivo: "SANDRA VIEIRA DE LIMA.pdf", nome: "SANDRA VIEIRA DE LIMA", codigo: "1192392", vencimento: "05/11/2026", pix_code: "00020101PIX-S" },
+]);
+assert.equal(r9.preenchidas, 1, "cabeçalho empilhado: usa a linha de baixo");
+assert.equal(ws9["J3"]?.v, "00020101PIX-S");
 console.log("casarPlanilhaPix: ok");

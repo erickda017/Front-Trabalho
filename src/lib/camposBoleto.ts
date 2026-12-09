@@ -29,6 +29,7 @@ export type CamposBoleto = {
   linhaDigitavel: string | null;
   codigo: string | null;
   nome: string | null;
+  cpf: string | null; // [2026-12] só dígitos, pode ser parcial (boleto mascarado)
 };
 
 export type RespostaWorkerBruta = { status: number | "rede" | "timeout"; json: any };
@@ -51,6 +52,7 @@ const vazio = (): CamposBoleto => ({
   linhaDigitavel: null,
   codigo: null,
   nome: null,
+  cpf: null,
 });
 
 function completar(
@@ -80,6 +82,7 @@ function camposDaResposta(r: RespostaWorkerBruta | null): CamposBoleto | null {
     linhaDigitavel: d.linhaDigitavel ?? null,
     codigo: d.codigo ?? null,
     nome: d.nome ?? null,
+    cpf: typeof d.cpf === "string" ? d.cpf.replace(/\D/g, "") || null : null,
   };
 }
 

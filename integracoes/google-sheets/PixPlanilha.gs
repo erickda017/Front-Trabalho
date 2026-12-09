@@ -29,6 +29,8 @@ var NOME_ABA_LOG = 'Log Pix';
 
 var COL_OS = [/^os$/, /^o s$/, /^n os$/, /^num(ero)? (da )?os$/, /^cod(igo)? os$/, /ordem( de)? servico/, /^n[rm] contrato$/, /^(num(ero)? )?contrato$/];
 var COL_NOME = [/^cliente$/, /^nome$/, /^nome (do )?cliente$/, /^titular$/, /razao social/];
+// [2026-12] Planilha sem nome (ex.: "PGT CLARO") identifica o cliente pelo CPF (mesma regra de casarPlanilhaPix.ts).
+var COL_CPF = [/^cpf$/, /^cpf cnpj$/, /^cnpj cpf$/, /^cpf ou cnpj$/, /^cpf cliente$/, /^cnpj$/, /^documento$/, /^doc$/];
 var COL_VENC = [/^vencimento$/, /^venc$/, /^dt venc/, /^data (de )?venc/, /^vencto$/, /^dat(a)? (de )?venc/];
 var COL_PIX = [/^cod pix$/, /^pix$/, /codigo.*pix/, /chave.*pix/, /pix.*copia/];
 
@@ -117,6 +119,24 @@ function letraColuna(c) {
   return s;
 }
 
+// [2026-12] CPF/CNPJ só em dígitos, comparação TOLERANTE (planilha com CPF sem o zero à esquerda / com dígito faltando; PDF
+// mascarado "***.456.789-**"): iguais após completar zeros, ou o mais curto (>= 6 dígitos) aparece, na ordem, dentro do mais longo.
+function soDigitos(v) { return String(v == null ? '' : v).replace(/\D/g, ''); }
+function cpfBate(cpfPlanilha, cpfExtraido) {
+  var a = soDigitos(cpfPlanilha), b = soDigitos(cpfExtraido);
+  if (a.length < 6 || b.length < 6) return false;
+  var completar = function (d) {
+    if (d.length <= 11) { while (d.length < 11) d = '0' + d; return d; }
+    if (d.length <= 14) { while (d.length < 14) d = '0' + d; return d; }
+    return d;
+  };
+  if (completar(a) === completar(b)) return true;
+  var curto = a.length <= b.length ? a : b, longo = a.length <= b.length ? b : a;
+  var i = 0;
+  for (var k = 0; k < longo.length; k++) if (longo.charAt(k) === curto.charAt(i)) i++;
+  return i === curto.length;
+}
+
 function novoResumo(extracoes) {
   return {
     abas: [], puladas: [], linhas: 0, preenchidas: 0, jaTinhamPix: 0, semExtracao: 0, divergentes: 0,
@@ -148,14 +168,27 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
   var largura = valores.reduce(function (m, l) { return Math.max(m, l.length); }, 0);
   var texto = function (r, c) { var v = (valores[r] || [])[c]; return v == null ? '' : String(v).trim(); };
 
-  var r0 = -1, cabecalho = [], colOs = -1, colNome = -1, colVenc = -1;
-  var faltando = ['OS', 'CLIENTE', 'VENCIMENTO'];
-  for (var r = 0; r < Math.min(totalLinhas, LINHAS_PROCURA_CABECALHO); r++) {
-    var linha = [];
-    for (var c = 0; c < largura; c++) linha[c] = normalizar((valores[r] || [])[c]);
-    var o = acharColuna(linha, COL_OS), n = acharColuna(linha, COL_NOME), v = acharColuna(linha, COL_VENC);
-    var falta = [o === -1 && 'OS', n === -1 && 'CLIENTE', v === -1 && 'VENCIMENTO'].filter(Boolean);
-    if (!falta.length) { r0 = r; cabecalho = linha; colOs = o; colNome = n; colVenc = v; break; }
+  var r0 = -1, cabecalho = [], colOs = -1, colNome = -1, colCpf = -1, colVenc = -1;
+  var faltando = ['OS', 'CLIENTE (ou CPF)', 'VENCIMENTO'];
+  var ultimaProcura = Math.min(totalLinhas, LINHAS_PROCURA_CABECALHO);
+  var lerCabecalho = function (rr) {
+    var lin = [];
+    for (var cc = 0; cc < largura; cc++) lin[cc] = normalizar((valores[rr] || [])[cc]);
+    return { linha: lin, o: acharColuna(lin, COL_OS), n: acharColuna(lin, COL_NOME), cp: acharColuna(lin, COL_CPF), v: acharColuna(lin, COL_VENC) };
+  };
+  for (var r = 0; r < ultimaProcura; r++) {
+    var h = lerCabecalho(r);
+    var falta = [h.o === -1 && 'OS', h.n === -1 && h.cp === -1 && 'CLIENTE (ou CPF)', h.v === -1 && 'VENCIMENTO'].filter(Boolean);
+    if (!falta.length) {
+      r0 = r; cabecalho = h.linha; colOs = h.o; colNome = h.n; colCpf = h.cp; colVenc = h.v;
+      // cabeçalho "empilhado": enquanto a linha seguinte também for cabeçalho completo, vale a última (a que está sobre os dados)
+      for (var r2 = r + 1; r2 < ultimaProcura; r2++) {
+        var prox = lerCabecalho(r2);
+        if (prox.o === -1 || (prox.n === -1 && prox.cp === -1) || prox.v === -1) break;
+        r0 = r2; cabecalho = prox.linha; colOs = prox.o; colNome = prox.n; colCpf = prox.cp; colVenc = prox.v;
+      }
+      break;
+    }
     if (falta.length < faltando.length) faltando = falta;
   }
   if (r0 === -1) {
@@ -201,9 +234,10 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     if (!os) continue;
     resumo.linhas++;
     var venc = vencimentoDaCelula(linhaVals[colVenc], dataParaIso);
-    var nome = linhaVals[colNome];
+    var nome = colNome === -1 ? undefined : linhaVals[colNome];
+    var cpfPlanilha = colCpf === -1 ? undefined : linhaVals[colCpf];
     var detalhe = function (status, motivo) {
-      resumo.detalhes.push({ aba: nomeAba, linha: rl + 1, os: os, cliente: String(nome == null ? '' : nome), vencimento: venc, status: status, motivo: motivo });
+      resumo.detalhes.push({ aba: nomeAba, linha: rl + 1, os: os, cliente: String(nome != null ? nome : (cpfPlanilha ? 'CPF ' + soDigitos(cpfPlanilha) : '')), vencimento: venc, status: status, motivo: motivo });
     };
 
     var atual = texto(rl, colPix);
@@ -218,16 +252,18 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
 
     var mesmoVenc = venc ? candidatas.filter(function (e) { return textoParaIso(e.vencimento) === venc; }) : [];
     var porNome = null;
-    for (var i = 0; i < mesmoVenc.length; i++) if (nomeBate(nome, mesmoVenc[i])) { porNome = mesmoVenc[i]; break; }
+    if (colNome !== -1) for (var i = 0; i < mesmoVenc.length; i++) if (nomeBate(nome, mesmoVenc[i])) { porNome = mesmoVenc[i]; break; }
+    var porCpf = null;
+    if (colCpf !== -1) for (var j = 0; j < mesmoVenc.length; j++) if (cpfBate(cpfPlanilha, mesmoVenc[j].cpf)) { porCpf = mesmoVenc[j]; break; }
     var pixDistintos = {};
     mesmoVenc.forEach(function (e) { pixDistintos[e.pix_code] = true; });
     var qtdPix = Object.keys(pixDistintos).length;
-    var certa = porNome || (qtdPix === 1 ? mesmoVenc[0] : null);
-    var criterio = porNome ? 'OS + vencimento + nome' : 'OS + vencimento';
+    var certa = porNome || porCpf || (qtdPix === 1 ? mesmoVenc[0] : null);
+    var criterio = porNome ? 'OS + vencimento + nome' : porCpf ? 'OS + vencimento + CPF' : 'OS + vencimento';
 
     if (!certa && qtdPix > 1) {
       resumo.divergentes++;
-      detalhe('divergente', 'OS + vencimento batem com ' + qtdPix + ' PDFs de Pix diferentes e nenhum com o nome da planilha -- ambíguo');
+      detalhe('divergente', 'OS + vencimento batem com ' + qtdPix + ' PDFs de Pix diferentes e nenhum com o ' + (colNome === -1 ? 'CPF' : 'nome') + ' da planilha -- ambíguo');
       continue;
     }
     if (!certa) {
@@ -236,7 +272,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
         var ev = textoParaIso(e.vencimento);
         return [
           !venc ? 'vencimento vazio/ilegível na planilha' : ev !== venc ? 'vencimento do PDF ' + (ev || 'não lido') : '',
-          !nomeBate(nome, e) ? 'nome no PDF "' + (e.nome || e.arquivo || '?') + '"' : '',
+          colNome !== -1 && !nomeBate(nome, e) ? 'nome no PDF "' + (e.nome || e.arquivo || '?') + '"' : '',
         ].filter(Boolean).join(' e ');
       });
       detalhe('divergente', 'OS achada em ' + candidatas.length + ' PDF(s), mas: ' + porque.join(' | '));

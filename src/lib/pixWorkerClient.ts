@@ -51,6 +51,7 @@ export type DadosPix = {
   linhaDigitavel: string | null;
   codigo: string | null; // "Código" do cabeçalho, ex "010/022067040"
   nome: string | null; // nome do titular lido no cabeçalho (best-effort)
+  cpf: string | null; // [2026-12] CPF do titular (só dígitos; pode ser parcial) -- casa planilhas sem coluna de nome
 };
 
 type CamposOcr = {
@@ -60,6 +61,7 @@ type CamposOcr = {
   linhaDigitavel: string | null;
   codigo: string | null;
   nome: string | null;
+  cpf: string | null;
 };
 
 
@@ -208,6 +210,7 @@ export async function extrairDadosPix(arquivo: File | Blob, nomeArquivo = "bolet
     linhaDigitavel: camposOcr?.linhaDigitavel ?? null,
     codigo: camposOcr?.codigo ?? null,
     nome: camposOcr?.nome ?? null,
+    cpf: camposOcr?.cpf ?? null,
   };
 }
 

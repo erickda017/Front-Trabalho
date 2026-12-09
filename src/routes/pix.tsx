@@ -451,6 +451,7 @@ function Pix() {
             clienteId: clienteCasado?.id,
             codigo: dados.codigo,
             nome: dados.nome,
+            cpf: dados.cpf,
           });
         }
 

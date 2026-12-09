@@ -51,3 +51,11 @@ assert.equal(
   "NILCE DA SILVA",
 );
 console.log("textoCabecalhoPdf: ok");
+
+// [2026-12] CPF do titular (inteiro ou mascarado); "CNPJ" sozinho é do emissor e nunca entra.
+assert.equal(extrairCamposDoTexto(["Cliente: JOAO DA SILVA", "CPF: 411.101.368-62", "Código 010/022067040"]).cpf, "41110136862");
+assert.equal(extrairCamposDoTexto(["CPF/CNPJ ***.456.789-**"]).cpf, "456789", "mascarado: só os dígitos visíveis");
+assert.equal(extrairCamposDoTexto(["CPF/CNPJ: XXX.456.789-XX"]).cpf, "456789");
+assert.equal(extrairCamposDoTexto(["CNPJ: 40.432.544/0001-47", "Vencimento 10/11/2026"]).cpf, null, "CNPJ do emissor não é CPF do cliente");
+assert.equal(extrairCamposDoTexto(["CPF 12"]).cpf, null, "poucos dígitos não identificam");
+console.log("textoCabecalhoPdf cpf: ok");
