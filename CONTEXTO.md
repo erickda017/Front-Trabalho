@@ -1783,17 +1783,14 @@ sobrescritas), mas 210 linhas ficaram sem processar e o relatório trouxe OS inv
 - Leitura do relatório de 474 linhas: PGT CLARO — todas as 225 linhas batem com a planilha (linha/OS/vencimento); 71 preenchidas só por OS + vencimento (as extrações ainda
   não têm CPF); 33 "OS bate, vencimento não" = 25 PDFs de mês anterior + 15 PDFs sem vencimento lido (reenviar em /pix para ganhar vencimento/CPF).
 
-### Planilha de Pix: linha SPD aceita a fatura do mês anterior; PDF sem vencimento lido casa por nome/CPF — 2026-12
-Relato: "mesmo colocando a capa da fatura correta, não casa". No relatório CSV, as linhas "OS bate, vencimento não" da aba PGT CLARO eram **todas SPD** e o
-vencimento do PDF estava **exatamente 31 dias antes** do da planilha (PDF 10/10, planilha `DAT_VENCIMENTO2` 10/11) — 26 de 26. A fatura que o operador sobe para uma
-linha SPD é a do mês anterior ao vencimento da coluna; a regra antiga exigia vencimento igual e deixava de fora.
-- **Regra** (`casarPlanilhaPix.ts` e `PixPlanilha.gs`, iguais), só quando NENHUM PDF da OS tem o vencimento exato: (a) linha cuja coluna **SAFRA** = `SPD` aceita o PDF com
-  vencimento = o da planilha **menos 1 mês** (`mesAnteriorIso`; dia 31 vira o último dia do mês anterior); (b) PDF **sem vencimento lido** casa se o **nome ou o CPF** batem.
-  O exato sempre tem prioridade; linha FPD nunca usa o mês anterior; PDF sem vencimento e sem nada que confirme continua não casando. Pix distintos continuam sendo ambíguos.
-- O relatório mostra o critério usado: `OS + vencimento (SPD: fatura do mês anterior ao vencimento da planilha)` / `(vencimento do PDF não lido)` — dá para auditar.
-- Simulação com a planilha real e os PDFs do relatório: 24 das 25 linhas SPD passam a casar (1 fica ambígua: 2 PDFs de Pix diferentes); 7 PDFs sem vencimento lido seguem
-  pendentes (a aba PGT CLARO não tem nome e as extrações antigas não têm CPF — reenviar em /pix grava o CPF).
-- Se o mês anterior for indesejado para alguma linha SPD, é só subir a fatura de vencimento exato (tem prioridade). Reimplantar o Apps Script.
+### Planilha de Pix: REGRA INEGOCIÁVEL — OS igual E vencimento EXATAMENTE igual — 2026-12
+Decisão do supervisor (definitiva): o Pix **só** casa com uma linha da planilha se a **OS bater** e o **vencimento for exatamente igual**. Esses dois critérios não são remediáveis.
+- Foi implementada e **removida no mesmo dia** uma tolerância indevida (linha SPD aceitando o PDF do "mês anterior" e PDF sem vencimento lido casando por nome/CPF). **Não reintroduzir.**
+  Hoje, em `casarPlanilhaPix.ts` e `PixPlanilha.gs`, o conjunto de candidatas é SEMPRE `vencimento do PDF === vencimento da planilha`; sem isso, a linha fica "divergente"/vazia.
+- Nome e CPF só **escolhem entre PDFs de mesma OS + mesmo vencimento** (e o CPF só vale com o vencimento exato); nunca substituem OS/vencimento.
+- Testes que garantem a não-tolerância: `casarPlanilhaPix.check.ts` e `PixPlanilha.check.mjs` (mês anterior SPD e FPD, 1 dia de diferença, vencimento não lido: nenhum casa).
+- O relatório mostra por que não casou (vencimento do PDF, "não lido", DICA de PDF do mesmo cliente com outro Código). **Reimplantar o Apps Script** para a versão sem a tolerância valer no botão.
+- Se uma versão do script com a tolerância chegou a rodar: no relatório, procurar `mês anterior` / `vencimento do PDF não lido` na coluna Detalhe (e na aba "Log Pix", coluna Critério) — esses Pix foram gravados com vencimento diferente e devem ser conferidos/apagados.
 
 ### Diagnóstico "subi o PDF certo e não casou" — 2026-12
 Relato: PDF subido por /pix, OS/vencimento/nome certos na planilha e mesmo assim a linha não recebia o Pix. Da análise do código/relatório não dá para saber qual etapa falha

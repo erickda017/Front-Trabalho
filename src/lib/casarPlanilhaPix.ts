@@ -98,20 +98,6 @@ export function cpfBate(cpfPlanilha: unknown, cpfExtraido: unknown): boolean {
   return i === curto.length;
 }
 
-// [2026-12] "2026-11-10" -> "2026-10-10" (mesmo dia no mês anterior; dia 31 vira o último dia do mês anterior).
-export function mesAnteriorIso(iso: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!m) return "";
-  let ano = Number(m[1]);
-  let mes = Number(m[2]) - 1;
-  if (mes === 0) {
-    mes = 12;
-    ano -= 1;
-  }
-  const dia = Math.min(Number(m[3]), new Date(Date.UTC(ano, mes, 0)).getUTCDate());
-  return `${String(ano).padStart(4, "0")}-${String(mes).padStart(2, "0")}-${String(dia).padStart(2, "0")}`;
-}
-
 // Palavras inteiras: todas as palavras do nome mais curto (mín. 2) têm que
 // estar no mais longo -- "DANUBIA PETRONILIO" casa "DANUBIA PETRONILIO DA
 // SILVA", mas "PAULO" sozinho não casa nada.
@@ -150,8 +136,6 @@ const COL_OS = [
 ];
 const COL_NOME = [/^cliente$/, /^nome$/, /^nome (do )?cliente$/, /^titular$/, /razao social/];
 // [2026-12] Planilha sem nome (ex.: "PGT CLARO": NR_CONTRATO, CPF, DAT_VENCIMENTO...) identifica o cliente pelo CPF.
-// [2026-12] Coluna que diz se a linha é FPD ou SPD (na planilha: "SAFRA").
-const COL_TIPO = [/^safra$/, /^tipo( de)? fatura$/, /^fpd spd$/];
 const COL_CPF = [/^cpf$/, /^cpf cnpj$/, /^cnpj cpf$/, /^cpf ou cnpj$/, /^cpf cliente$/, /^cnpj$/, /^documento$/, /^doc$/];
 const COL_VENC = [/^vencimento$/, /^venc$/, /^dt venc/, /^data (de )?venc/, /^vencto$/, /^dat(a)? (de )?venc/];
 const COL_PIX = [/^cod pix$/, /^pix$/, /codigo.*pix/, /chave.*pix/, /pix.*copia/];
@@ -255,7 +239,6 @@ export function preencherPixNoWorkbook(
       colNome: number;
       colCpf: number;
       colVenc: number;
-      colTipo: number;
     };
     let faltando: string[] = ["OS", "CLIENTE (ou CPF)", "VENCIMENTO"];
     const lerCabecalho = (r: number) => {
@@ -268,18 +251,17 @@ export function preencherPixNoWorkbook(
         n: acharColuna(linha, COL_NOME),
         cp: acharColuna(linha, COL_CPF),
         v: acharColuna(linha, COL_VENC),
-        t: acharColuna(linha, COL_TIPO),
       };
     };
     const blocos: Bloco[] = [];
     let anteriorEraCabecalho = false;
     for (let r = range.s.r; r <= range.e.r; r++) {
-      const { linha, o, n, cp, v, t } = lerCabecalho(r);
+      const { linha, o, n, cp, v } = lerCabecalho(r);
       const falta = [o === -1 && "OS", n === -1 && cp === -1 && "CLIENTE (ou CPF)", v === -1 && "VENCIMENTO"].filter(
         Boolean,
       ) as string[];
       if (!falta.length) {
-        const bloco: Bloco = { r0: r, rFim: range.e.r, cabecalho: linha, colOs: o, colNome: n, colCpf: cp, colVenc: v, colTipo: t };
+        const bloco: Bloco = { r0: r, rFim: range.e.r, cabecalho: linha, colOs: o, colNome: n, colCpf: cp, colVenc: v };
         if (anteriorEraCabecalho) blocos[blocos.length - 1] = bloco; // cabeçalho empilhado: vale o de baixo
         else blocos.push(bloco);
         anteriorEraCabecalho = true;
@@ -299,7 +281,7 @@ export function preencherPixNoWorkbook(
     const celAba = (r: number, c: number) => ws[XLSX.utils.encode_cell({ r, c })];
     const textoDe = (r: number, c: number) => String(celAba(r, c)?.v ?? "").trim();
 
-    for (const { r0, rFim, cabecalho, colOs, colNome, colCpf, colVenc, colTipo } of blocos) {
+    for (const { r0, rFim, cabecalho, colOs, colNome, colCpf, colVenc } of blocos) {
       // [2026-10] Cabeçalho com nome de Pix não garante que a coluna é de Pix:
       // na planilha real, Agosto tem "COD PIX" com "PAGO 14-08" nas 289
       // linhas (é a coluna de OBS renomeada). Entre as colunas com nome de
@@ -402,30 +384,14 @@ export function preencherPixNoWorkbook(
         //      Só não preenche se houver PDFs com OS + vencimento iguais e Pix
         //      DIFERENTES (aí não dá pra saber qual é o certo).
         // OS sozinha continua não bastando (Pix de outro mês = cobrança errada).
-        let mesmoVenc = venc ? candidatas.filter((e) => paraIso(e.vencimento) === venc) : [];
-        // [2026-12] Fallbacks (só quando NENHUM PDF tem o vencimento exato da planilha), sempre sinalizados no relatório:
-        //   a) linha SPD: a fatura em cobrança é a do MÊS ANTERIOR ao vencimento da planilha (na planilha real, os 26 PDFs
-        //      "de outro vencimento" das linhas SPD estavam todos exatamente 1 mês antes: PDF 10/10, planilha 10/11);
-        //   b) o PDF não teve o vencimento lido, mas o nome OU o CPF batem com a linha (OS + nome/CPF).
-        let sufixo = "";
-        const ehSpd = colTipo !== -1 && normalizar(cel(colTipo)?.v) === "spd";
-        if (!mesmoVenc.length && venc && ehSpd) {
-          const anterior = mesAnteriorIso(venc);
-          mesmoVenc = anterior ? candidatas.filter((e) => paraIso(e.vencimento) === anterior) : [];
-          if (mesmoVenc.length) sufixo = " (SPD: fatura do mês anterior ao vencimento da planilha)";
-        }
-        if (!mesmoVenc.length) {
-          mesmoVenc = candidatas.filter(
-            (e) => !paraIso(e.vencimento) && ((colNome !== -1 && nomeBate(nome, e)) || (colCpf !== -1 && cpfBate(cpfPlanilha, e.cpf))),
-          );
-          if (mesmoVenc.length) sufixo = " (vencimento do PDF não lido)";
-        }
+        // REGRA INEGOCIÁVEL (pedido do supervisor): o Pix só entra se a OS bater E o vencimento for EXATAMENTE igual ao da planilha.
+        // Nenhuma tolerância: nem "mês anterior", nem vencimento não lido no PDF -- na dúvida a célula fica vazia.
+        const mesmoVenc = venc ? candidatas.filter((e) => paraIso(e.vencimento) === venc) : [];
         const porNome = colNome === -1 ? undefined : mesmoVenc.find((e) => nomeBate(nome, e));
         const porCpf = colCpf === -1 ? undefined : mesmoVenc.find((e) => cpfBate(cpfPlanilha, e.cpf));
         const pixDistintos = new Set(mesmoVenc.map((e) => e.pix_code));
         const certa = porNome ?? porCpf ?? (pixDistintos.size === 1 ? mesmoVenc[0] : undefined);
-        const criterio =
-          (porNome ? "OS + vencimento + nome" : porCpf ? "OS + vencimento + CPF" : "OS + vencimento") + sufixo;
+        const criterio = porNome ? "OS + vencimento + nome" : porCpf ? "OS + vencimento + CPF" : "OS + vencimento";
         if (!certa && pixDistintos.size > 1) {
           resumo.divergentes++;
           detalhe(
