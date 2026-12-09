@@ -168,33 +168,37 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
   var largura = valores.reduce(function (m, l) { return Math.max(m, l.length); }, 0);
   var texto = function (r, c) { var v = (valores[r] || [])[c]; return v == null ? '' : String(v).trim(); };
 
-  var r0 = -1, cabecalho = [], colOs = -1, colNome = -1, colCpf = -1, colVenc = -1;
+  // [2026-12] BLOCOS DE CABEÇALHO (mesma regra de casarPlanilhaPix.ts): cada linha com OS + VENCIMENTO + (CLIENTE ou CPF) abre um
+  // bloco que vale até o próximo cabeçalho; cabeçalhos em linhas SEGUIDAS são um só (vale o de baixo). A aba "PGT" real tem 3
+  // cabeçalhos (linhas 1-2 empilhadas e linha 46), cada um com as colunas em ordem diferente.
   var faltando = ['OS', 'CLIENTE (ou CPF)', 'VENCIMENTO'];
-  var ultimaProcura = Math.min(totalLinhas, LINHAS_PROCURA_CABECALHO);
   var lerCabecalho = function (rr) {
     var lin = [];
     for (var cc = 0; cc < largura; cc++) lin[cc] = normalizar((valores[rr] || [])[cc]);
     return { linha: lin, o: acharColuna(lin, COL_OS), n: acharColuna(lin, COL_NOME), cp: acharColuna(lin, COL_CPF), v: acharColuna(lin, COL_VENC) };
   };
-  for (var r = 0; r < ultimaProcura; r++) {
+  var blocos = [];
+  var anteriorEraCabecalho = false;
+  for (var r = 0; r < totalLinhas; r++) {
     var h = lerCabecalho(r);
     var falta = [h.o === -1 && 'OS', h.n === -1 && h.cp === -1 && 'CLIENTE (ou CPF)', h.v === -1 && 'VENCIMENTO'].filter(Boolean);
     if (!falta.length) {
-      r0 = r; cabecalho = h.linha; colOs = h.o; colNome = h.n; colCpf = h.cp; colVenc = h.v;
-      // cabeçalho "empilhado": enquanto a linha seguinte também for cabeçalho completo, vale a última (a que está sobre os dados)
-      for (var r2 = r + 1; r2 < ultimaProcura; r2++) {
-        var prox = lerCabecalho(r2);
-        if (prox.o === -1 || (prox.n === -1 && prox.cp === -1) || prox.v === -1) break;
-        r0 = r2; cabecalho = prox.linha; colOs = prox.o; colNome = prox.n; colCpf = prox.cp; colVenc = prox.v;
-      }
-      break;
+      var novoBloco = { r0: r, rFim: totalLinhas - 1, cabecalho: h.linha, colOs: h.o, colNome: h.n, colCpf: h.cp, colVenc: h.v };
+      if (anteriorEraCabecalho) blocos[blocos.length - 1] = novoBloco; else blocos.push(novoBloco);
+      anteriorEraCabecalho = true;
+      continue;
     }
-    if (falta.length < faltando.length) faltando = falta;
+    anteriorEraCabecalho = false;
+    if (r < LINHAS_PROCURA_CABECALHO && falta.length < faltando.length) faltando = falta;
   }
-  if (r0 === -1) {
+  blocos.forEach(function (b, i) { if (i + 1 < blocos.length) b.rFim = blocos[i + 1].r0 - 1; });
+  if (!blocos.length) {
     resumo.puladas.push({ aba: nomeAba, motivo: totalLinhas ? 'sem coluna ' + faltando.join(', ') : 'aba vazia' });
     return escritas;
   }
+
+  blocos.forEach(function (bloco) {
+  var r0 = bloco.r0, rFim = bloco.rFim, cabecalho = bloco.cabecalho, colOs = bloco.colOs, colNome = bloco.colNome, colCpf = bloco.colCpf, colVenc = bloco.colVenc;
 
   // Entre as colunas com nome de Pix, usa a 1ª que só tem Pix (ou está
   // vazia). Assim a "COD PIX" criada numa execução anterior é reaproveitada,
@@ -203,11 +207,15 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
   var colPix = -1, primeiraOcupada = -1;
   for (var cp = 0; cp < cabecalho.length && colPix === -1; cp++) {
     if (!COL_PIX.some(function (re) { return re.test(cabecalho[cp]); })) continue;
-    var limpa = true;
-    for (var r1 = r0 + 1; r1 < totalLinhas && limpa; r1++) {
+    // [2026-12] "É coluna de Pix?": só Pix e vazias, OU >= 2/3 dos preenchidos é Pix (anotação como "pago cli" nunca é
+    // sobrescrita: a célula fica ocupada). Coluna sem nenhum Pix e com outro texto continua não sendo de Pix.
+    var qtdPix = 0, qtdOutros = 0;
+    for (var r1 = r0 + 1; r1 <= rFim; r1++) {
       var t = texto(r1, cp);
-      if (t && !pareceCodigoPix(t)) limpa = false;
+      if (!t) continue;
+      if (pareceCodigoPix(t)) qtdPix++; else qtdOutros++;
     }
+    var limpa = qtdOutros === 0 || (qtdPix >= 1 && qtdPix >= qtdOutros * 2);
     if (limpa) colPix = cp; else if (primeiraOcupada === -1) primeiraOcupada = cp;
   }
   if (colPix === -1 && primeiraOcupada !== -1) {
@@ -219,16 +227,16 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     cabecalho.forEach(function (h, i) { if (h) ultimo = i; });
     colPix = ultimo + 1;
     var colunaVazia = function (col) {
-      for (var rr = r0 + 1; rr < totalLinhas; rr++) if (texto(rr, col)) return false;
+      for (var rr = r0 + 1; rr <= rFim; rr++) if (texto(rr, col)) return false;
       return true;
     };
     while (!colunaVazia(colPix)) colPix++;
     escritas.push({ r: r0, c: colPix, valor: 'COD PIX', copiarFormatoDe: { r: r0, c: colPix - 1 } });
     resumo.colunasRedirecionadas.forEach(function (x) { if (x.aba === nomeAba && !x.para) x.para = letraColuna(colPix); });
   }
-  resumo.abas.push(nomeAba);
+  if (resumo.abas.indexOf(nomeAba) < 0) resumo.abas.push(nomeAba);
 
-  for (var rl = r0 + 1; rl < totalLinhas; rl++) {
+  for (var rl = r0 + 1; rl <= rFim; rl++) {
     var linhaVals = valores[rl] || [];
     var os = chaveOs(linhaVals[colOs]);
     if (!os) continue;
@@ -237,7 +245,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     var nome = colNome === -1 ? undefined : linhaVals[colNome];
     var cpfPlanilha = colCpf === -1 ? undefined : linhaVals[colCpf];
     var detalhe = function (status, motivo) {
-      resumo.detalhes.push({ aba: nomeAba, linha: rl + 1, os: os, cliente: String(nome != null ? nome : (cpfPlanilha ? 'CPF ' + soDigitos(cpfPlanilha) : '')), vencimento: venc, status: status, motivo: motivo });
+      resumo.detalhes.push({ aba: nomeAba, linha: rl + 1, os: os, cliente: String(nome != null ? nome : (cpfPlanilha ? 'CPF …' + soDigitos(cpfPlanilha).slice(-4) : '')), vencimento: venc, status: status, motivo: motivo });
     };
 
     var atual = texto(rl, colPix);
@@ -285,6 +293,7 @@ function casarPixNaGrade(nomeAba, valores, porOs, resumo, dataParaIso) {
     resumo.preenchidas++;
     detalhe('preenchida', criterio + ' -- PDF "' + (certa.arquivo || certa.nome || '?') + '"');
   }
+  });
   return escritas;
 }
 

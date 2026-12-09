@@ -198,16 +198,20 @@ export function preencherPixNoWorkbook(
     }
     const range = XLSX.utils.decode_range(ws["!ref"]);
 
-    // Primeira linha (entre as 15 de cima) que tenha OS + VENCIMENTO + (CLIENTE ou CPF).
-    // [2026-12] Se logo abaixo vier OUTRA linha de cabeçalho (planilha com cabeçalho antigo esquecido em cima do novo, ex.:
-    // "PGT": linha 1 "OS, CLIENTE, CPF_CNPJ..." e linha 2 "NR_CONTRATO, CPF, NOME DO CLIENTE..." com colunas em outra
-    // ordem), vale a ÚLTIMA da sequência -- é a que está de fato em cima dos dados.
-    let r0 = -1,
-      cabecalho: string[] = [],
-      colOs = -1,
-      colNome = -1,
-      colCpf = -1,
-      colVenc = -1;
+    // [2026-12] BLOCOS DE CABEÇALHO. Uma aba pode ter mais de um layout, cada um com o seu cabeçalho (na aba "PGT" real:
+    // linha 1 = cabeçalho antigo esquecido; linha 2 = cabeçalho de "NR_CONTRATO, CPF, NOME DO CLIENTE..." (linhas 3-41);
+    // linha 46 = OUTRO cabeçalho, "contrato, CLIENTE, VENCIMENTO, Código PIX..." (linhas 47+), com as colunas em outra
+    // ordem). Cada linha que tenha OS + VENCIMENTO + (CLIENTE ou CPF) abre um bloco, que vale até o próximo cabeçalho.
+    // Cabeçalhos em linhas SEGUIDAS são um só (vale o de baixo, o que está sobre os dados).
+    type Bloco = {
+      r0: number;
+      rFim: number;
+      cabecalho: string[];
+      colOs: number;
+      colNome: number;
+      colCpf: number;
+      colVenc: number;
+    };
     let faltando: string[] = ["OS", "CLIENTE (ou CPF)", "VENCIMENTO"];
     const lerCabecalho = (r: number) => {
       const linha: string[] = [];
@@ -221,25 +225,27 @@ export function preencherPixNoWorkbook(
         v: acharColuna(linha, COL_VENC),
       };
     };
-    const ultimaLinhaProcura = Math.min(range.e.r, range.s.r + LINHAS_PROCURA_CABECALHO - 1);
-    for (let r = range.s.r; r <= ultimaLinhaProcura; r++) {
+    const blocos: Bloco[] = [];
+    let anteriorEraCabecalho = false;
+    for (let r = range.s.r; r <= range.e.r; r++) {
       const { linha, o, n, cp, v } = lerCabecalho(r);
       const falta = [o === -1 && "OS", n === -1 && cp === -1 && "CLIENTE (ou CPF)", v === -1 && "VENCIMENTO"].filter(
         Boolean,
       ) as string[];
       if (!falta.length) {
-        [r0, cabecalho, colOs, colNome, colCpf, colVenc] = [r, linha, o, n, cp, v];
-        // cabeçalho "empilhado": avança enquanto a linha seguinte também for cabeçalho completo
-        for (let r2 = r + 1; r2 <= ultimaLinhaProcura; r2++) {
-          const prox = lerCabecalho(r2);
-          if (prox.o === -1 || (prox.n === -1 && prox.cp === -1) || prox.v === -1) break;
-          [r0, cabecalho, colOs, colNome, colCpf, colVenc] = [r2, prox.linha, prox.o, prox.n, prox.cp, prox.v];
-        }
-        break;
+        const bloco: Bloco = { r0: r, rFim: range.e.r, cabecalho: linha, colOs: o, colNome: n, colCpf: cp, colVenc: v };
+        if (anteriorEraCabecalho) blocos[blocos.length - 1] = bloco; // cabeçalho empilhado: vale o de baixo
+        else blocos.push(bloco);
+        anteriorEraCabecalho = true;
+        continue;
       }
-      if (falta.length < faltando.length) faltando = falta; // melhor palpite pro aviso
+      anteriorEraCabecalho = false;
+      if (r < range.s.r + LINHAS_PROCURA_CABECALHO && falta.length < faltando.length) faltando = falta; // melhor palpite pro aviso
     }
-    if (r0 === -1) {
+    blocos.forEach((b, i) => {
+      if (i + 1 < blocos.length) b.rFim = blocos[i + 1]!.r0 - 1;
+    });
+    if (!blocos.length) {
       resumo.puladas.push({ aba: nomeAba, motivo: `sem coluna ${faltando.join(", ")}` });
       continue;
     }
@@ -247,145 +253,155 @@ export function preencherPixNoWorkbook(
     const celAba = (r: number, c: number) => ws[XLSX.utils.encode_cell({ r, c })];
     const textoDe = (r: number, c: number) => String(celAba(r, c)?.v ?? "").trim();
 
-    // [2026-10] Cabeçalho com nome de Pix não garante que a coluna é de Pix:
-    // na planilha real, Agosto tem "COD PIX" com "PAGO 14-08" nas 289
-    // linhas (é a coluna de OBS renomeada). Entre as colunas com nome de
-    // Pix, usa a 1ª que só tem Pix (ou está vazia) -- assim a "COD PIX"
-    // criada numa rodada anterior é reaproveitada, em vez de criar uma
-    // coluna nova a cada mês. Coluna "de Pix" com outro texto nunca é usada.
-    let colPix = -1;
-    let primeiraOcupada = -1;
-    for (let c = 0; c < cabecalho.length && colPix === -1; c++) {
-      if (!COL_PIX.some((re) => re.test(cabecalho[c] ?? ""))) continue;
-      let limpa = true;
-      for (let r = r0 + 1; r <= range.e.r && limpa; r++) {
-        const t = textoDe(r, c);
-        if (t && !pareceCodigoPix(t)) limpa = false;
-      }
-      if (limpa) colPix = c;
-      else if (primeiraOcupada === -1) primeiraOcupada = c;
-    }
-    if (colPix === -1 && primeiraOcupada !== -1) {
-      resumo.colunasRedirecionadas.push({ aba: nomeAba, de: XLSX.utils.encode_col(primeiraOcupada), para: "" });
-    }
-    const colunaNova = colPix === -1;
-    if (colunaNova) {
-      // Primeira coluna depois do último cabeçalho preenchido que esteja
-      // VAZIA em todas as linhas de dados (o !ref pode incluir colunas só
-      // formatadas; e nunca escreve por cima de dado sem cabeçalho).
-      colPix = cabecalho.reduce((ultimo, c, i) => (c ? i : ultimo), range.s.c) + 1;
-      const colunaVazia = (c: number) => {
-        for (let r = r0 + 1; r <= range.e.r; r++) if (textoDe(r, c)) return false;
-        return true;
-      };
-      while (!colunaVazia(colPix)) colPix++;
-      XLSX.utils.sheet_add_aoa(ws, [["COD PIX"]], { origin: { r: r0, c: colPix } });
-      resumo.escritas.push({
-        aba: nomeAba,
-        r: r0,
-        c: colPix,
-        valor: "COD PIX",
-        estiloDe: { r: r0, c: colPix - 1 },
-      });
-      const red = resumo.colunasRedirecionadas.find((x) => x.aba === nomeAba && !x.para);
-      if (red) red.para = XLSX.utils.encode_col(colPix);
-    }
-    resumo.abas.push(nomeAba);
-
-    for (let r = r0 + 1; r <= range.e.r; r++) {
-      const cel = (c: number) => celAba(r, c);
-      const os = chaveOs(cel(colOs)?.v);
-      if (!os) continue;
-      resumo.linhas++;
-      const venc = vencimentoDaCelula(cel(colVenc));
-      const nome = colNome === -1 ? undefined : cel(colNome)?.v;
-      const cpfPlanilha = colCpf === -1 ? undefined : cel(colCpf)?.v;
-      const detalhe = (status: StatusLinha, motivo: string) =>
-        resumo.detalhes.push({
-          aba: nomeAba,
-          linha: r + 1,
-          os,
-          cliente: String(nome ?? (cpfPlanilha ? `CPF ${soDigitos(cpfPlanilha)}` : "")),
-          vencimento: venc,
-          status,
-          motivo,
-        });
-
-      const atual = textoDe(r, colPix);
-      if (atual) {
-        if (pareceCodigoPix(atual)) {
-          resumo.jaTinhamPix++;
-          detalhe("ja_tinha_pix", "célula Pix já preenchida -- não sobrescreve");
-        } else {
-          resumo.ocupadas++;
-          detalhe(
-            "ocupada",
-            `célula Pix tem outro texto ("${atual.slice(0, 40)}") -- não sobrescreve`,
-          );
+    for (const { r0, rFim, cabecalho, colOs, colNome, colCpf, colVenc } of blocos) {
+      // [2026-10] Cabeçalho com nome de Pix não garante que a coluna é de Pix:
+      // na planilha real, Agosto tem "COD PIX" com "PAGO 14-08" nas 289
+      // linhas (é a coluna de OBS renomeada). Entre as colunas com nome de
+      // Pix, usa a 1ª que só tem Pix (ou está vazia) -- assim a "COD PIX"
+      // criada numa rodada anterior é reaproveitada, em vez de criar uma
+      // coluna nova a cada mês. Coluna "de Pix" com outro texto nunca é usada.
+      let colPix = -1;
+      let primeiraOcupada = -1;
+      for (let c = 0; c < cabecalho.length && colPix === -1; c++) {
+        if (!COL_PIX.some((re) => re.test(cabecalho[c] ?? ""))) continue;
+        // [2026-12] "É coluna de Pix?": só Pix e vazias, OU a maioria (>= 2/3) dos preenchidos é Pix (a aba "PGT" real tem 23 Pix e
+        // 7 anotações "pago cli"/"Renegociacao" na coluna PIX -- criar uma coluna nova por causa de 7 notas espalhava os Pix em
+        // 2 colunas). Anotação nunca é sobrescrita (célula ocupada). Coluna sem nenhum Pix e com outro texto (ex.: "PAGO 14-08"
+        // em 289 linhas) continua não sendo coluna de Pix.
+        let pix = 0;
+        let outros = 0;
+        for (let r = r0 + 1; r <= rFim; r++) {
+          const t = textoDe(r, c);
+          if (!t) continue;
+          if (pareceCodigoPix(t)) pix++;
+          else outros++;
         }
-        continue;
+        const limpa = outros === 0 || (pix >= 1 && pix >= outros * 2);
+        if (limpa) colPix = c;
+        else if (primeiraOcupada === -1) primeiraOcupada = c;
       }
-
-      const candidatas = porOs.get(os);
-      if (!candidatas) {
-        resumo.semExtracao++;
-        detalhe("sem_extracao", 'nenhum PDF extraído com essa OS no "Código"');
-        continue;
+      if (colPix === -1 && primeiraOcupada !== -1) {
+        resumo.colunasRedirecionadas.push({ aba: nomeAba, de: XLSX.utils.encode_col(primeiraOcupada), para: "" });
       }
-
-      // [2026-10] Prioridades (pedido do supervisor):
-      //   1. OS + vencimento + nome batem -> preenche;
-      //   1b. [2026-12] OS + vencimento + CPF (inteiro ou parte dele, tolerando dígitos faltando) batem -> preenche;
-      //   2. OS + vencimento batem (nome/CPF diferente ou não lido no PDF) ->
-      //      preenche também: OS + vencimento já identificam a fatura.
-      //      Só não preenche se houver PDFs com OS + vencimento iguais e Pix
-      //      DIFERENTES (aí não dá pra saber qual é o certo).
-      // OS sozinha continua não bastando (Pix de outro mês = cobrança errada).
-      const mesmoVenc = venc ? candidatas.filter((e) => paraIso(e.vencimento) === venc) : [];
-      const porNome = colNome === -1 ? undefined : mesmoVenc.find((e) => nomeBate(nome, e));
-      const porCpf = colCpf === -1 ? undefined : mesmoVenc.find((e) => cpfBate(cpfPlanilha, e.cpf));
-      const pixDistintos = new Set(mesmoVenc.map((e) => e.pix_code));
-      const certa = porNome ?? porCpf ?? (pixDistintos.size === 1 ? mesmoVenc[0] : undefined);
-      const criterio = porNome ? "OS + vencimento + nome" : porCpf ? "OS + vencimento + CPF" : "OS + vencimento";
-      if (!certa && pixDistintos.size > 1) {
-        resumo.divergentes++;
-        detalhe(
-          "divergente",
-          `OS + vencimento batem com ${pixDistintos.size} PDFs de Pix diferentes e nenhum com o ${colNome === -1 ? "CPF" : "nome"} da planilha -- ambíguo`,
-        );
-        continue;
-      }
-      if (!certa) {
-        resumo.divergentes++;
-        const porque = candidatas.slice(0, 3).map((e) => {
-          const problemas = [
-            !venc
-              ? "vencimento vazio/ilegível na planilha"
-              : paraIso(e.vencimento) !== venc
-                ? `vencimento do PDF ${paraIso(e.vencimento) || "não lido"}`
-                : "",
-            colNome !== -1 && !nomeBate(nome, e) ? `nome no PDF "${e.nome || e.arquivo || "?"}"` : "",
-          ].filter(Boolean);
-          return problemas.join(" e ");
+      const colunaNova = colPix === -1;
+      if (colunaNova) {
+        // Primeira coluna depois do último cabeçalho preenchido que esteja
+        // VAZIA em todas as linhas de dados (o !ref pode incluir colunas só
+        // formatadas; e nunca escreve por cima de dado sem cabeçalho).
+        colPix = cabecalho.reduce((ultimo, c, i) => (c ? i : ultimo), range.s.c) + 1;
+        const colunaVazia = (c: number) => {
+          for (let r = r0 + 1; r <= rFim; r++) if (textoDe(r, c)) return false;
+          return true;
+        };
+        while (!colunaVazia(colPix)) colPix++;
+        XLSX.utils.sheet_add_aoa(ws, [["COD PIX"]], { origin: { r: r0, c: colPix } });
+        resumo.escritas.push({
+          aba: nomeAba,
+          r: r0,
+          c: colPix,
+          valor: "COD PIX",
+          estiloDe: { r: r0, c: colPix - 1 },
         });
-        detalhe(
-          "divergente",
-          `OS achada em ${candidatas.length} PDF(s), mas: ${porque.join(" | ")}`,
-        );
-        continue;
+        const red = resumo.colunasRedirecionadas.find((x) => x.aba === nomeAba && !x.para);
+        if (red) red.para = XLSX.utils.encode_col(colPix);
       }
+      if (!resumo.abas.includes(nomeAba)) resumo.abas.push(nomeAba);
 
-      XLSX.utils.sheet_add_aoa(ws, [[certa.pix_code]], { origin: { r, c: colPix } });
-      // Coluna criada agora: herda o estilo (borda/cor da linha) da vizinha.
-      resumo.escritas.push({
-        aba: nomeAba,
-        r,
-        c: colPix,
-        valor: certa.pix_code,
-        ...(colunaNova ? { estiloDe: { r, c: colPix - 1 } } : {}),
-      });
-      resumo.preenchidas++;
-      detalhe("preenchida", `${criterio} -- PDF "${certa.arquivo || certa.nome || "?"}"`);
+      for (let r = r0 + 1; r <= rFim; r++) {
+        const cel = (c: number) => celAba(r, c);
+        const os = chaveOs(cel(colOs)?.v);
+        if (!os) continue;
+        resumo.linhas++;
+        const venc = vencimentoDaCelula(cel(colVenc));
+        const nome = colNome === -1 ? undefined : cel(colNome)?.v;
+        const cpfPlanilha = colCpf === -1 ? undefined : cel(colCpf)?.v;
+        const detalhe = (status: StatusLinha, motivo: string) =>
+          resumo.detalhes.push({
+            aba: nomeAba,
+            linha: r + 1,
+            os,
+            cliente: String(nome ?? (cpfPlanilha ? `CPF …${soDigitos(cpfPlanilha).slice(-4)}` : "")), // CPF mascarado: o relatório é compartilhado
+            vencimento: venc,
+            status,
+            motivo,
+          });
+
+        const atual = textoDe(r, colPix);
+        if (atual) {
+          if (pareceCodigoPix(atual)) {
+            resumo.jaTinhamPix++;
+            detalhe("ja_tinha_pix", "célula Pix já preenchida -- não sobrescreve");
+          } else {
+            resumo.ocupadas++;
+            detalhe(
+              "ocupada",
+              `célula Pix tem outro texto ("${atual.slice(0, 40)}") -- não sobrescreve`,
+            );
+          }
+          continue;
+        }
+
+        const candidatas = porOs.get(os);
+        if (!candidatas) {
+          resumo.semExtracao++;
+          detalhe("sem_extracao", 'nenhum PDF extraído com essa OS no "Código"');
+          continue;
+        }
+
+        // [2026-10] Prioridades (pedido do supervisor):
+        //   1. OS + vencimento + nome batem -> preenche;
+        //   1b. [2026-12] OS + vencimento + CPF (inteiro ou parte dele, tolerando dígitos faltando) batem -> preenche;
+        //   2. OS + vencimento batem (nome/CPF diferente ou não lido no PDF) ->
+        //      preenche também: OS + vencimento já identificam a fatura.
+        //      Só não preenche se houver PDFs com OS + vencimento iguais e Pix
+        //      DIFERENTES (aí não dá pra saber qual é o certo).
+        // OS sozinha continua não bastando (Pix de outro mês = cobrança errada).
+        const mesmoVenc = venc ? candidatas.filter((e) => paraIso(e.vencimento) === venc) : [];
+        const porNome = colNome === -1 ? undefined : mesmoVenc.find((e) => nomeBate(nome, e));
+        const porCpf = colCpf === -1 ? undefined : mesmoVenc.find((e) => cpfBate(cpfPlanilha, e.cpf));
+        const pixDistintos = new Set(mesmoVenc.map((e) => e.pix_code));
+        const certa = porNome ?? porCpf ?? (pixDistintos.size === 1 ? mesmoVenc[0] : undefined);
+        const criterio = porNome ? "OS + vencimento + nome" : porCpf ? "OS + vencimento + CPF" : "OS + vencimento";
+        if (!certa && pixDistintos.size > 1) {
+          resumo.divergentes++;
+          detalhe(
+            "divergente",
+            `OS + vencimento batem com ${pixDistintos.size} PDFs de Pix diferentes e nenhum com o ${colNome === -1 ? "CPF" : "nome"} da planilha -- ambíguo`,
+          );
+          continue;
+        }
+        if (!certa) {
+          resumo.divergentes++;
+          const porque = candidatas.slice(0, 3).map((e) => {
+            const problemas = [
+              !venc
+                ? "vencimento vazio/ilegível na planilha"
+                : paraIso(e.vencimento) !== venc
+                  ? `vencimento do PDF ${paraIso(e.vencimento) || "não lido"}`
+                  : "",
+              colNome !== -1 && !nomeBate(nome, e) ? `nome no PDF "${e.nome || e.arquivo || "?"}"` : "",
+            ].filter(Boolean);
+            return problemas.join(" e ");
+          });
+          detalhe(
+            "divergente",
+            `OS achada em ${candidatas.length} PDF(s), mas: ${porque.join(" | ")}`,
+          );
+          continue;
+        }
+
+        XLSX.utils.sheet_add_aoa(ws, [[certa.pix_code]], { origin: { r, c: colPix } });
+        // Coluna criada agora: herda o estilo (borda/cor da linha) da vizinha.
+        resumo.escritas.push({
+          aba: nomeAba,
+          r,
+          c: colPix,
+          valor: certa.pix_code,
+          ...(colunaNova ? { estiloDe: { r, c: colPix - 1 } } : {}),
+        });
+        resumo.preenchidas++;
+        detalhe("preenchida", `${criterio} -- PDF "${certa.arquivo || certa.nome || "?"}"`);
+      }
     }
   }
 
