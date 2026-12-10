@@ -48,14 +48,19 @@ $("entrar").onclick = async () => {
 $("senha").addEventListener("keydown", (e) => e.key === "Enter" && $("entrar").click());
 $("sair").onclick = async () => { await api("/api/logout", {}); marcarConexao(null); };
 
-// ---------- escolher os PDFs ----------
-const resumo = (r) => `${r.total} PDF(s), ${mb(r.bytes)}${r.jaEnviados ? ` — ${r.jaEnviados} já foram enviados numa execução anterior` : ""}.`;
+// ---------- escolher os PDFs (a lista ACUMULA: dá para adicionar de várias pastas e só então clicar em Iniciar) ----------
+const resumo = (r) => `${r.adicionados ?? r.total} adicionado(s)${r.repetidos ? ` (${r.repetidos} repetido(s) ignorado(s))` : ""}. Na lista: ${r.total} PDF(s), ${mb(r.bytes)}${r.jaEnviados ? ` — ${r.jaEnviados} já foram enviados numa execução anterior` : ""}. Adicione mais ou clique em Iniciar.`;
 async function aoCarregarFonte(promessa) {
-  $("fonteMsg").className = "mut"; $("fonteMsg").textContent = "Carregando…";
-  try { const r = await promessa; linhas.clear(); desde = 0; fonteCarregada = true; $("fonteMsg").textContent = resumo(r); $("fonteMsg").className = "ok"; mostrarErro(""); $("fim").classList.add("oculto"); await atualizar(); }
-  catch (e) { fonteCarregada = false; $("fonteMsg").textContent = e.message; $("fonteMsg").className = "err"; }
+  $("fonteMsg").className = "mut"; $("fonteMsg").textContent = "Adicionando…";
+  try { const r = await promessa; fonteCarregada = true; $("fonteMsg").textContent = resumo(r); $("fonteMsg").className = "ok"; mostrarErro(""); $("fim").classList.add("oculto"); $("caminho").value = ""; await atualizar(); }
+  catch (e) { $("fonteMsg").textContent = e.message; $("fonteMsg").className = "err"; }
   atualizarBotoes();
 }
+$("limpar").onclick = async () => {
+  if (!confirm("Tirar todos os PDFs da lista? (o que já foi enviado ao site continua lá)")) return;
+  try { await api("/api/limpar-lista", {}); linhas.clear(); desde = 0; fonteCarregada = false; ultimaFase = "ocioso"; $("fonteMsg").textContent = "Lista vazia."; $("fonteMsg").className = "mut"; $("fim").classList.add("oculto"); mostrarErro(""); await atualizar(); }
+  catch (e) { mostrarErro(e.message); }
+};
 $("buscar").onclick = () => aoCarregarFonte(api("/api/fonte", { caminho: $("caminho").value }));
 $("caminho").addEventListener("keydown", (e) => e.key === "Enter" && $("buscar").click());
 $("pickPasta").onclick = () => $("filePasta").click();
@@ -66,7 +71,7 @@ async function enviarArquivos(files) {
   await aoCarregarFonte((async () => {
     for (let i = 0; i < lista.length; i++) {
       $("fonteMsg").textContent = `Copiando ${i + 1}/${lista.length}…`;
-      await api(`/api/upload?nome=${encodeURIComponent(lista[i].name)}&n=${i}${i === 0 ? "&novo=1" : ""}`, lista[i], "PUT");
+      await api(`/api/upload?nome=${encodeURIComponent(lista[i].name)}&n=${i}`, lista[i], "PUT");
     }
     return api("/api/fonte", { upload: true });
   })());
@@ -103,8 +108,10 @@ let ultimoEstado = null;
 function atualizarBotoes() {
   const f = ultimoEstado?.fase || "ocioso"; const c = ultimoEstado?.contadores || {};
   const rodando = f === "rodando", pausado = f === "pausado";
-  $("iniciar").disabled = rodando || pausado || !fonteCarregada || !(ultimoEstado?.total);
-  $("iniciar").textContent = f === "concluido" ? "Iniciar de novo" : "Iniciar";
+  const naFila = c.fila || 0;
+  $("iniciar").textContent = naFila ? `Iniciar (${naFila} na fila)` : "Iniciar";
+  $("limpar").classList.toggle("oculto", rodando || pausado || !(ultimoEstado?.total));
+  $("iniciar").disabled = rodando || pausado || !(naFila || c.ja_enviado);
   $("pausar").classList.toggle("oculto", !rodando);
   $("continuar").classList.toggle("oculto", !pausado);
   $("parar").classList.toggle("oculto", !(rodando || pausado));

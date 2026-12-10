@@ -2,7 +2,7 @@
 // lê os PDFs reais de ../testes/pdfs e confere o que o site de mentira recebeu. Uso: npm run teste
 import { spawn } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,8 +49,22 @@ try {
   await api("/api/config", { api: `${mockUrl}/api`, supabase: mockUrl, anon: "anon" });
   assert.match((await api("/api/login", { email: "a@b.c", senha: "errada" })).json.error, /Invalid login/);
   assert.equal((await api("/api/login", { email: "a@b.c", senha: "certa" })).json.ok, true);
-  const fonte = (await api("/api/fonte", { caminho: PDFS })).json;
-  assert.ok(fonte.total >= 4, `esperava >=4 PDFs, achei ${fonte.total}`);
+  // A lista acumula: PDFs de pastas diferentes entram em espera e só começam no "Iniciar"; repetidos são ignorados.
+  const todos = readdirSync(PDFS).filter((f) => f.toLowerCase().endsWith(".pdf")).sort();
+  assert.ok(todos.length >= 4, `esperava >=4 PDFs, achei ${todos.length}`);
+  const pastaA = join(dados, "pastaA"), pastaB = join(dados, "pastaB");
+  mkdirSync(pastaA); mkdirSync(pastaB);
+  todos.forEach((f, i) => copyFileSync(join(PDFS, f), join(i % 2 ? pastaB : pastaA, f)));
+  const a1 = (await api("/api/fonte", { caminho: pastaA })).json;
+  assert.equal(a1.adicionados, Math.ceil(todos.length / 2));
+  const a2 = (await api("/api/fonte", { caminho: pastaB })).json;
+  assert.equal(a2.total, todos.length, "a segunda pasta ACUMULA na lista");
+  const a3 = (await api("/api/fonte", { caminho: pastaA })).json;
+  assert.equal(a3.adicionados, 0); assert.equal(a3.repetidos, Math.ceil(todos.length / 2)); assert.equal(a3.total, todos.length);
+  let st = (await api("/api/estado")).json;
+  assert.equal(st.fase, "ocioso"); assert.equal(st.contadores.fila, todos.length, "tudo em espera, nada iniciou");
+  assert.equal(recebido.salvarPix.length, 0);
+  const fonte = { total: todos.length };
 
   assert.equal((await api("/api/iniciar", { threads: 2, pularEnviados: true, anexarPdf: true })).status, 200);
   const fim = await esperarFim();
@@ -72,7 +86,8 @@ try {
   assert.equal(recebido.clientesListados, 1);
 
   // segunda rodada: nada novo é reenviado
-  await api("/api/fonte", { caminho: PDFS });
+  await api("/api/limpar-lista", {});
+  assert.equal((await api("/api/fonte", { caminho: PDFS })).json.total, todos.length);
   await api("/api/iniciar", { threads: 2, pularEnviados: true, anexarPdf: true });
   const fim2 = await esperarFim();
   assert.equal(fim2.contadores.ja_enviado, fim2.total);

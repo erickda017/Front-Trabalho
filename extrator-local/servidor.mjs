@@ -128,41 +128,59 @@ async function expandirZip(caminhoZip) {
   return saida;
 }
 
-async function carregarFonte(caminhoOuUpload) {
-  if (E.fase === "rodando" || E.fase === "pausado") throw new Error("Já existe uma extração em andamento. Pare antes de escolher outra pasta.");
+async function adicionarFonte(caminhoOuUpload) {
+  if (E.fase === "rodando" || E.fase === "pausado") throw new Error("Já existe uma extração em andamento. Pare ou espere terminar para adicionar mais PDFs.");
   const bruto = caminhoOuUpload === "__upload__" ? ENTRADA : resolve(String(caminhoOuUpload || "").trim().replace(/^["']|["']$/g, ""));
   if (!existsSync(bruto)) throw new Error(`Não encontrei: ${bruto}`);
-  let achados = statSync(bruto).isDirectory() ? listarPdfs(bruto) : [{ caminho: bruto, tamanho: statSync(bruto).size, zip: extname(bruto).toLowerCase() === ".zip" }];
+  const achados = statSync(bruto).isDirectory() ? listarPdfs(bruto) : [{ caminho: bruto, tamanho: statSync(bruto).size, zip: extname(bruto).toLowerCase() === ".zip" }];
   const final = [];
   for (const a of achados) {
-    if (a.zip) final.push(...(await expandirZip(a.caminho)));
-    else if (extname(a.caminho).toLowerCase() === ".pdf") final.push(a);
+    if (a.zip) {
+      final.push(...(await expandirZip(a.caminho)));
+      if (a.caminho.startsWith(ENTRADA)) rmSync(a.caminho, { force: true }); // cópia nossa (veio do navegador): já expandida
+    } else if (extname(a.caminho).toLowerCase() === ".pdf") final.push(a);
   }
   if (!final.length) throw new Error("Nenhum PDF encontrado nesse caminho.");
-  E.itens = [];
-  let id = 0;
-  const nomesUsados = new Map();
+  // A lista ACUMULA: dá para adicionar PDFs de várias pastas antes de iniciar. Repetidos (mesmo caminho, ou mesmo conteúdo+nome) são ignorados.
+  const caminhos = new Set(E.itens.map((i) => i.caminho));
+  const vistos = new Set(E.itens.map((i) => `${i.hash}:${i.nome.toLowerCase()}`));
+  let id = E.itens.reduce((m, i) => Math.max(m, i.id), -1) + 1;
+  let adicionados = 0;
+  let repetidos = 0;
   for (const a of final.sort((x, y) => x.caminho.localeCompare(y.caminho))) {
+    if (caminhos.has(a.caminho)) {
+      if (caminhoOuUpload !== "__upload__") repetidos++; // na pasta de uploads, o que já entrou antes não conta como "repetido" desta vez
+      continue;
+    }
     // PDFs enviados pelo navegador guardam o nome original depois de "__"; zips também.
     const nome = a.nomeOriginal || basename(a.caminho).replace(/^\d{4}__/, "").replace(/^up\d+__/, "");
     const hash = await hashDe(a.caminho);
-    const it = { id: id++, nome, caminho: a.caminho, tamanho: a.tamanho, hash, situacao: "fila", detalhe: "", dados: null, ms: 0, seq: 0 };
-    const dup = nomesUsados.get(hash + nome.toLowerCase());
-    nomesUsados.set(hash + nome.toLowerCase(), true);
-    if (dup) {
-      it.situacao = "ja_enviado";
-      it.detalhe = "Arquivo repetido nesta lista (mesmo conteúdo e nome)";
+    if (vistos.has(`${hash}:${nome.toLowerCase()}`)) {
+      repetidos++;
+      continue;
     }
-    it.seq = ++seq;
-    E.itens.push(it);
+    vistos.add(`${hash}:${nome.toLowerCase()}`);
+    caminhos.add(a.caminho);
+    E.itens.push({ id: id++, nome, caminho: a.caminho, tamanho: a.tamanho, hash, situacao: "fila", detalhe: "", dados: null, ms: 0, seq: ++seq });
+    adicionados++;
   }
-  E.fase = "ocioso";
-  E.inicio = E.fim = 0;
+  if (E.fase === "concluido") E.fase = "ocioso"; // novo lote em espera; "Iniciar" processa só o que está na fila
   E.aviso = "";
-  return resumoFonte();
+  return { ...resumoFonte(), adicionados, repetidos };
 }
 
-const resumoFonte = () => ({ total: E.itens.length, bytes: E.itens.reduce((s, i) => s + i.tamanho, 0), jaEnviados: E.itens.filter((i) => enviados[chaveDe(i)]).length });
+function limparLista() {
+  if (E.fase === "rodando" || E.fase === "pausado") throw new Error("Pare a extração antes de limpar a lista.");
+  E.itens = [];
+  E.fase = "ocioso";
+  E.inicio = E.fim = 0;
+  E.clientes = null;
+  seq++;
+  rmSync(ENTRADA, { recursive: true, force: true });
+  mkdirSync(ENTRADA, { recursive: true });
+}
+
+const resumoFonte = () => ({ total: E.itens.length, naFila: E.itens.filter((i) => i.situacao === "fila").length, bytes: E.itens.reduce((s, i) => s + i.tamanho, 0), jaEnviados: E.itens.filter((i) => enviados[chaveDe(i)]).length });
 
 // ---------- leitura (pool de threads) ----------
 function criarThread() {
@@ -502,16 +520,16 @@ const servidor = createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       case "POST /api/fonte": {
         const b = await lerJson(req);
-        return json(res, 200, await carregarFonte(b.upload ? "__upload__" : b.caminho));
+        return json(res, 200, await adicionarFonte(b.upload ? "__upload__" : b.caminho));
+      }
+      case "POST /api/limpar-lista": {
+        limparLista();
+        return json(res, 200, { ok: true });
       }
       case "PUT /api/upload": {
         if (E.fase === "rodando" || E.fase === "pausado") return json(res, 409, { error: "Extração em andamento" });
-        if (url.searchParams.get("novo") === "1") {
-          rmSync(ENTRADA, { recursive: true, force: true });
-          mkdirSync(ENTRADA, { recursive: true });
-        }
         const nome = basename(String(url.searchParams.get("nome") || "arquivo.pdf")).replace(/[\\/:*?"<>|]+/g, "_");
-        const n = String(url.searchParams.get("n") || Date.now()).replace(/\D/g, "");
+        const n = `${Date.now()}${String(url.searchParams.get("n") || "").replace(/\D/g, "")}`;
         const partes = [];
         for await (const p of req) partes.push(p);
         writeFileSync(join(ENTRADA, `up${n}__${nome}`), Buffer.concat(partes));
