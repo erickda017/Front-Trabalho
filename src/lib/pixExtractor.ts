@@ -64,6 +64,7 @@
 // guard de `typeof document` garantem que só roda no navegador.
 
 import jsQR from "jsqr";
+import { leitoresAtuais } from "@/lib/leitores";
 
 // ---------------------------------------------------------------------
 // Validação do payload Pix (EMV / BR Code)
@@ -349,7 +350,7 @@ async function extrairPixDaPagina(pagina: any, indicePagina: number): Promise<Re
 const ESCALA_NATIVA = 2;
 const FATOR_AMPLIACAO_NATIVO = 3;
 
-async function tentarCantoNativo(pagina: any, regiao: RegiaoFracao, comBlocos: boolean): Promise<string | null> {
+async function tentarCantoNativo(pagina: any, regiao: RegiaoFracao, comBlocos: boolean, jaTentouDireto = false): Promise<string | null> {
   const viewport = pagina.getViewport({ scale: ESCALA_NATIVA });
   const x0 = Math.floor(viewport.width * regiao.x0);
   const y0 = Math.floor(viewport.height * regiao.y0);
@@ -379,23 +380,30 @@ async function tentarCantoNativo(pagina: any, regiao: RegiaoFracao, comBlocos: b
   ctxAmpliado.drawImage(origem as any, 0, 0, w, h, 0, 0, ampliado.width, ampliado.height);
   liberarCanvas(origem);
 
-  let pix = lerQrDoRetangulo(ctxAmpliado, 0, 0, ampliado.width, ampliado.height);
+  let pix = jaTentouDireto ? null : lerQrDoRetangulo(ctxAmpliado, 0, 0, ampliado.width, ampliado.height); // a passada "direto" já leu o recorte inteiro
   if (!pix && comBlocos) pix = escanearBlocos(ctxAmpliado, ampliado.width, ampliado.height);
   liberarCanvas(ampliado);
   return pix;
 }
 
-async function extrairPixRapidoDaPagina(pagina: any, indicePagina: number): Promise<ResultadoPix | null> {
+// [2026-12] PASSADAS do mais barato ao mais caro, sempre em TODAS as páginas antes de subir de nível: "direto" (leitura única do canto,
+// escala nativa), "blocos" (canto justo varrido em blocos: dois QRs colados) e "completo" (várias resoluções + página inteira). A página 1
+// das faturas da Claro é um folheto sem Pix: antes, a varredura em blocos rodava nela inteira (~1,5 s por PDF) antes de olhar a página 2.
+// Mesmas estratégias, mesma ordem de custo; só não gasta a varredura pesada onde a leitura direta da página seguinte já acha o Pix.
+async function extrairPixDiretoDaPagina(pagina: any, indicePagina: number): Promise<ResultadoPix | null> {
   for (const [regiao, origem] of [
     [REGIAO_CANTO_JUSTA, "canto"],
     [REGIAO_CANTO_AMPLA, "canto-ampliado"],
   ] as const) {
-    // Blocos (lento) só na janela justa; a ampla é só leitura direta -- a
-    // varredura completa de sempre cobre o resto na 2ª passada.
-    const pix = await tentarCantoNativo(pagina, regiao, origem === "canto");
+    const pix = await tentarCantoNativo(pagina, regiao, false);
     if (pix) return { pixCopiaCola: pix, pagina: indicePagina + 1, origem };
   }
   return null;
+}
+
+async function extrairPixEmBlocosDaPagina(pagina: any, indicePagina: number): Promise<ResultadoPix | null> {
+  const pix = await tentarCantoNativo(pagina, REGIAO_CANTO_JUSTA, true, true);
+  return pix ? { pixCopiaCola: pix, pagina: indicePagina + 1, origem: "canto" } : null;
 }
 
 function comTimeout<T>(promise: Promise<T>, ms: number, valorPadrao: T): Promise<T> {
@@ -422,20 +430,18 @@ async function extrairPixLocalSincrono(arquivo: File | Blob): Promise<ResultadoP
     doc = await pdfjsLib.getDocument({ data: buffer }).promise;
 
     const totalPaginas = Math.min(doc.numPages, MAX_PAGINAS_POR_PDF);
-    // 2 passadas: primeiro só a leitura rápida (nativa) em TODAS as páginas --
-    // assim a capa de propaganda da página 1 não gasta o tempo todo da
-    // página (varredura pesada sem achar nada) antes de chegar na página
-    // com o QR. Só depois a varredura completa de sempre.
-    for (const rapido of [true, false]) {
+    // 3 passadas (ver extrairPixDiretoDaPagina): a capa de propaganda da página 1 não gasta o tempo todo antes de chegar na página com o QR.
+    const passadas = [extrairPixDiretoDaPagina, extrairPixEmBlocosDaPagina, extrairPixDaPagina];
+    for (let n = 0; n < passadas.length; n++) {
+      const ultima = n === passadas.length - 1;
       for (let indice = 0; indice < totalPaginas; indice++) {
         let pagina: any = null;
         try {
           pagina = await doc.getPage(indice + 1);
-          const tarefa = rapido ? extrairPixRapidoDaPagina(pagina, indice) : extrairPixDaPagina(pagina, indice);
-          const resultado = await comTimeout(tarefa, TIMEOUT_POR_PAGINA_MS, null);
+          const resultado = await comTimeout(passadas[n]!(pagina, indice), TIMEOUT_POR_PAGINA_MS, null);
           if (resultado) return resultado;
         } catch (err) {
-          if (!rapido) throw err;
+          if (ultima) throw err;
           console.warn("[pixExtractor] leitura nativa falhou, segue pro método completo:", (err as Error).message);
         } finally {
           if (pagina && typeof pagina.cleanup === "function") {
@@ -490,7 +496,8 @@ type RespostaWorker =
   | { id: number; ok: true; resultado: ResultadoPix | null }
   | { id: number; ok: false; erro: string };
 
-const TAMANHO_POOL_WORKERS = 2;
+// [2026-12] Acompanha o número de leitores da tela (lib/leitores.ts), no máx. 4 e sempre deixando 1 núcleo livre.
+const TAMANHO_POOL_WORKERS = 4;
 
 let poolDeWorkers: Worker[] = [];
 let proximoWorkerDoPool = 0;
@@ -508,7 +515,7 @@ function suportaWorkerDeExtracao(): boolean {
 function tamanhoDesejadoDoPool(): number {
   const nucleos = typeof navigator !== "undefined" ? navigator.hardwareConcurrency : undefined;
   if (!nucleos || nucleos < 2) return 1; // aparelho com pouco núcleo -- não força paralelismo
-  return Math.min(TAMANHO_POOL_WORKERS, nucleos - 1); // deixa 1 núcleo livre pra UI/resto do app
+  return Math.max(1, Math.min(TAMANHO_POOL_WORKERS, leitoresAtuais(), nucleos - 1)); // deixa 1 núcleo livre pra UI/resto do app
 }
 
 function criarWorkerDoPool(): Worker {

@@ -7,11 +7,9 @@
 // `pdfjs-dist` é importado dinamicamente (nunca no topo do módulo) porque este projeto roda com SSR (TanStack Start/Nitro).
 import { extrairPixLocal, extrairPixEmLotes } from "@/lib/pixExtractor";
 import { detalheCurto, extrairCamposDoBoleto } from "@/lib/camposBoleto";
-import type { AmbienteOcr } from "@/lib/ocrLocal";
+import { aquecerOcrLocal, type AmbienteOcr } from "@/lib/ocrLocal";
+import { leitoresAtuais } from "@/lib/leitores";
 export { extrairPixEmLotes };
-
-// PDFs lidos ao mesmo tempo pelo OCR local: cada leitor = 2 workers do Tesseract (~200MB). 2 em máquinas com 4+ núcleos, senão 1.
-const OCR_PARALELO = typeof navigator !== "undefined" && (navigator.hardwareConcurrency ?? 2) >= 4 ? 2 : 1;
 
 export type DadosPix = {
   pixCopiaCola: string;
@@ -115,9 +113,22 @@ const ambienteOcrNavegador = async (): Promise<AmbienteOcr> => {
       throw new Error(falhas.join("; "));
     },
     PSM: { AUTO: PSM.AUTO, SPARSE_TEXT: PSM.SPARSE_TEXT, SINGLE_LINE: PSM.SINGLE_LINE },
-    maxParalelo: OCR_PARALELO,
+    // lido a cada uso: o operador pode mudar o número de leitores na tela sem recarregar (ver lib/leitores.ts)
+    get maxParalelo() {
+      return leitoresAtuais();
+    },
   };
 };
+
+/** Chame ao selecionar arquivos: carrega o OCR em segundo plano para a 1ª leitura sair mais rápido. Nunca lança. */
+export async function aquecerOcr(): Promise<void> {
+  if (typeof document === "undefined") return;
+  try {
+    await aquecerOcrLocal(await ambienteOcrNavegador());
+  } catch {
+    /* o erro de verdade aparece (com motivo) na primeira leitura */
+  }
+}
 
 async function extrairCamposOcr(arquivo: File | Blob, nomeArquivo: string): Promise<CamposOcr | null> {
   let doc: any = null;
@@ -138,16 +149,20 @@ async function extrairCamposOcr(arquivo: File | Blob, nomeArquivo: string): Prom
   }
 }
 
-// Ponto de entrada principal: roda a extração local do Pix (via QR, ver
-// pixExtractor.ts) e o OCR de texto (local) EM PARALELO -- são
-// pipelines independentes, um não precisa esperar o outro. O Pix só vem
-// como `null` de propósito se nem o QR local nem o fallback de texto do OCR
-// acharem nada -- o restante dos campos (valor/vencimento/linha digitável)
-// não bloqueia nem é bloqueado pelo resultado do Pix.
-export async function extrairDadosPix(arquivo: File | Blob, nomeArquivo = "boleto.pdf"): Promise<DadosPix | null> {
+/** O que foi lido do cabeçalho do PDF (mesmo sem Pix): usado pelo relatório do lote. */
+export type LeituraCabecalho = { codigo: string | null; vencimento: string | null; valor: string | null; nome: string | null; motivo: string | null };
+
+// Ponto de entrada principal: roda a extração local do Pix (via QR, ver pixExtractor.ts) e o OCR de texto (local) EM PARALELO -- são
+// pipelines independentes, um não precisa esperar o outro. O Pix só vem como `null` de propósito se nem o QR local nem o fallback de texto
+// do OCR acharem nada -- o restante dos campos (valor/vencimento/linha digitável) não bloqueia nem é bloqueado pelo resultado do Pix.
+// `cabecalho` traz o que o OCR leu MESMO quando não há Pix (para o relatório mostrar o Código/vencimento de um PDF "sem Pix").
+export async function extrairDadosPixCompleto(
+  arquivo: File | Blob,
+  nomeArquivo = "boleto.pdf",
+): Promise<{ dados: DadosPix | null; cabecalho: LeituraCabecalho | null }> {
   if (typeof document === "undefined") {
     console.warn("[pixWorkerClient] chamado fora do navegador (SSR?) -- ignorando.");
-    return null;
+    return { dados: null, cabecalho: null };
   }
 
   const [pixLocal, camposOcr] = await Promise.all([
@@ -158,19 +173,29 @@ export async function extrairDadosPix(arquivo: File | Blob, nomeArquivo = "bolet
     extrairCamposOcr(arquivo, nomeArquivo),
   ]);
 
+  const cabecalho: LeituraCabecalho | null = camposOcr
+    ? { codigo: camposOcr.codigo, vencimento: camposOcr.vencimento, valor: camposOcr.valor, nome: camposOcr.nome, motivo: camposOcr.motivoLeitura }
+    : null;
   const pixCopiaCola = pixLocal?.pixCopiaCola ?? camposOcr?.pixCopiaColaTexto ?? null;
-  if (!pixCopiaCola) return null;
+  if (!pixCopiaCola) return { dados: null, cabecalho };
 
   return {
-    pixCopiaCola,
-    valor: camposOcr?.valor ?? null,
-    vencimento: camposOcr?.vencimento ?? null,
-    linhaDigitavel: camposOcr?.linhaDigitavel ?? null,
-    codigo: camposOcr?.codigo ?? null,
-    nome: camposOcr?.nome ?? null,
-    cpf: camposOcr?.cpf ?? null,
-    leituraMotivo: camposOcr?.motivoLeitura ?? (camposOcr ? null : "codigo_e_vencimento_nao_lidos;leitura_falhou"),
+    cabecalho,
+    dados: {
+      pixCopiaCola,
+      valor: camposOcr?.valor ?? null,
+      vencimento: camposOcr?.vencimento ?? null,
+      linhaDigitavel: camposOcr?.linhaDigitavel ?? null,
+      codigo: camposOcr?.codigo ?? null,
+      nome: camposOcr?.nome ?? null,
+      cpf: camposOcr?.cpf ?? null,
+      leituraMotivo: camposOcr?.motivoLeitura ?? (camposOcr ? null : "codigo_e_vencimento_nao_lidos;leitura_falhou"),
+    },
   };
+}
+
+export async function extrairDadosPix(arquivo: File | Blob, nomeArquivo = "boleto.pdf"): Promise<DadosPix | null> {
+  return (await extrairDadosPixCompleto(arquivo, nomeArquivo)).dados;
 }
 
 // Mantido por compatibilidade com código/telemetria antigo que ainda possa
