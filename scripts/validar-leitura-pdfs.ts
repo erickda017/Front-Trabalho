@@ -79,7 +79,7 @@ async function ler(i: number) {
   const { nome, bytes } = pdfs[i]!;
   const t0 = Date.now();
   const doc = await pdfjs.getDocument({ data: bytes.slice(), canvasFactory: fabrica, useSystemFonts: true, isEvalSupported: false }).promise;
-  const r = await extrairCamposDoBoleto(doc, nome, { chamarWorker: async () => null, ambienteOcr: ambiente as any, modoWorker: "desligado" });
+  const r = await extrairCamposDoBoleto(doc, nome, { ambienteOcr: ambiente as any });
   await doc.destroy();
   const lido = { codigo: r.campos?.codigo ?? null, vencimento: r.campos?.vencimento ?? null, valor: r.campos?.valor ?? null };
   const esp = esperado[nome];
