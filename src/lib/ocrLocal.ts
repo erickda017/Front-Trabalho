@@ -120,17 +120,22 @@ async function criarConjunto(amb: AmbienteOcr): Promise<ConjuntoOcr> {
 
 const LISTA_DIGITOS = "0123456789/";
 
+function novoSlot(amb: AmbienteOcr): Slot {
+  const slot: Slot = { pronto: criarConjunto(amb), livre: true };
+  slot.pronto.catch(() => {
+    const i = slots.indexOf(slot);
+    if (i >= 0) slots.splice(i, 1); // falhou ao carregar: deixa tentar de novo no próximo PDF
+  });
+  slots.push(slot);
+  return slot;
+}
+
 async function comConjunto<T>(amb: AmbienteOcr, usar: (c: ConjuntoOcr) => Promise<T>): Promise<T> {
   const max = Math.max(1, amb.maxParalelo ?? 1);
   let slot = slots.find((x) => x.livre);
   while (!slot) {
     if (slots.length < max) {
-      slot = { pronto: criarConjunto(amb), livre: true };
-      slot.pronto.catch(() => {
-        const i = slots.indexOf(slot!);
-        if (i >= 0) slots.splice(i, 1); // falhou ao carregar: deixa tentar de novo no próximo PDF
-      });
-      slots.push(slot);
+      slot = novoSlot(amb);
     } else {
       await new Promise<void>((ok) => esperando.push(ok));
       slot = slots.find((x) => x.livre);
@@ -143,6 +148,13 @@ async function comConjunto<T>(amb: AmbienteOcr, usar: (c: ConjuntoOcr) => Promis
     slot.livre = true;
     esperando.shift()?.();
   }
+}
+
+/** [2026-12] AQUECIMENTO: cria já os leitores (worker + motor WASM + idioma, ~3-5 s cada) para o 1º PDF não pagar essa espera. Não lança. */
+export async function aquecerOcrLocal(amb: AmbienteOcr): Promise<void> {
+  const max = Math.max(1, amb.maxParalelo ?? 1);
+  while (slots.length < max) novoSlot(amb);
+  await Promise.allSettled(slots.map((x) => x.pronto));
 }
 
 export async function encerrarOcrLocal() {

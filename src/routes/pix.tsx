@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Check, Copy, FileText, KeyRound, Link2, RefreshCcw, Upload, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -30,9 +30,19 @@ import {
 } from "@/components/ui/dialog";
 import { api, buscarBlobArquivoProtegido } from "@/api";
 import { listarTodosClientes } from "@/lib/clientesPaginados";
-import { extrairDadosPix } from "@/lib/pixWorkerClient";
+import { aquecerOcr, extrairDadosPixCompleto } from "@/lib/pixWorkerClient";
 import { extrairPixLocal } from "@/lib/pixExtractor";
-import { casarClientePorArquivo } from "@/lib/clienteMatch";
+import { criarCasadorPorArquivo } from "@/lib/clienteMatch";
+import {
+  definirLeitores,
+  leitoresAtuais,
+  leitoresSalvos,
+  leitoresSugeridos,
+  LEITORES_MAXIMO,
+} from "@/lib/leitores";
+import { processarComPool } from "@/lib/loteExtracao";
+import { useLoteExtracao } from "@/lib/useLoteExtracao";
+import { RelatorioLote } from "@/components/pix/RelatorioLote";
 import { useAppState } from "@/lib/app-state";
 import type { PixExtracao, PixExtracaoStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -186,27 +196,9 @@ function Dropzone({ onFiles }: { onFiles: (files: File[]) => void }) {
   );
 }
 
-// [2026-10] Sem teto de quantidade/tamanho total do lote (antes 100
-// arquivos / 300MB). O teto era só de UX, mas barrava lotes reais de 400+
-// faturas. Seguro tirar: `File` é só uma referência ao disco até ser lido,
-// e o processamento já é em ondas de CONCORRENCIA_REAL_DENTRO_DO_PACOTE
-// (só ~3 PDFs na memória por vez), independente do tamanho do lote.
-// Processa em PACOTES de 10 (checkpoint visual de progresso -- ver
-// `processarEmLotes` pro motivo de não processar os 10 de uma vez de
-// verdade). Nada de esteira contínua -- é pacote fechado mesmo, do jeito
-// que foi pedido: só avança pro próximo pacote quando o atual termina.
-const TAMANHO_LOTE_EXTRACAO = 10;
-// Dentro de cada pacote de 10, quantos PDFs são de fato lidos/processados ao
-// mesmo tempo -- ver o comentário de `processarEmLotes` pra o motivo de não
-// ser os 10 de uma vez (memória + fila do worker único de extração).
-const CONCORRENCIA_REAL_DENTRO_DO_PACOTE = 3;
-
-type ResumoEnvio = {
-  total: number;
-  processados: number;
-  sucesso: number;
-  falha: number;
-};
+// [2026-10] Sem teto de quantidade/tamanho total do lote (antes 100 arquivos / 300MB): `File` é só uma referência ao disco até ser lido.
+// [2026-12] O lote não anda mais em PACOTES de 10 que esperavam o mais lento (3 PDFs por vez): é um pool CONTÍNUO com tantos PDFs ao mesmo
+// tempo quanto a máquina aguenta (lib/leitores.ts, ajustável na tela) -- cada PDF que termina já puxa o próximo.
 
 type ResumoVerificacao = {
   total: number;
@@ -220,7 +212,15 @@ function Pix() {
   const [arquivos, setArquivos] = useState<File[]>([]);
   const [enviando, setEnviando] = useState(false);
   const [erroEnvio, setErroEnvio] = useState<string | null>(null);
-  const [resumoEnvio, setResumoEnvio] = useState<ResumoEnvio | null>(null);
+  // [2026-12] Relatório do lote (uma linha por PDF) -- substitui o "N / M processados" de uma linha só.
+  const lote = useLoteExtracao();
+  const [leitoresSel, setLeitoresSel] = useState("auto");
+  const [leitoresAuto, setLeitoresAuto] = useState(2);
+  useEffect(() => {
+    setLeitoresAuto(leitoresSugeridos());
+    const salvo = leitoresSalvos();
+    if (salvo) setLeitoresSel(String(salvo));
+  }, []);
 
   const [vinculando, setVinculando] = useState<PixExtracao | null>(null);
   const [clienteEscolhido, setClienteEscolhido] = useState("");
@@ -276,8 +276,10 @@ function Pix() {
     const termos = normalizarBusca(busca).split(" ").filter(Boolean);
     const passaFiltros = (e: PixExtracao) => {
       if (situacao === "encontrado" && e.status !== "encontrado") return false;
-      if (situacao === "problema" && e.status !== "erro" && e.status !== "nao_encontrado") return false;
-      if (situacao === "pendente" && e.status !== "aguardando" && e.status !== "processando") return false;
+      if (situacao === "problema" && e.status !== "erro" && e.status !== "nao_encontrado")
+        return false;
+      if (situacao === "pendente" && e.status !== "aguardando" && e.status !== "processando")
+        return false;
       if (vinculo === "vinculado" && !e.cliente_id) return false;
       if (vinculo === "sem_cliente" && e.cliente_id) return false;
       if (dataDe || dataAte) {
@@ -331,117 +333,73 @@ function Pix() {
   function adicionarArquivos(novos: File[]) {
     setArquivos((prev) => [...prev, ...novos]);
     setErroEnvio(null);
-    setResumoEnvio(null);
   }
+
+  // Aquecimento: ao escolher os PDFs já carrega o OCR (worker + motor + idioma) em segundo plano; a 1ª leitura não paga essa espera.
+  useEffect(() => {
+    if (arquivos.length > 0 && modoExtracao === "navegador") void aquecerOcr();
+  }, [arquivos.length > 0, modoExtracao]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function removerArquivo(idx: number) {
     setArquivos((prev) => prev.filter((_, i) => i !== idx));
   }
 
-  // Processa `itens` em PACOTES de `tamanhoLote` (checkpoint visual: só
-  // avança pro próximo pacote quando TODOS os itens do atual terminaram,
-  // com sucesso ou falha -- dá resultado parcial a cada pacote, não só no
-  // fim dos 100). DENTRO de cada pacote, porém, a concorrência real é
-  // limitada a `CONCORRENCIA_REAL_DENTRO_DO_PACOTE` (não os 10 de uma vez).
-  //
-  // [2026-08] Por quê: com 100 PDFs, os pacotes de 10 disparavam as 10
-  // chamadas a `extrairDadosPix` TODAS de uma vez (`Promise.allSettled` com
-  // o pacote inteiro). Isso travava a aba mesmo com o Web Worker de
-  // extração do Pix (ver pixExtractor.worker.ts): o pool de workers (2, ver
-  // `TAMANHO_POOL_WORKERS` em pixExtractor.ts) já dá algum paralelismo real
-  // de CPU, mas 10 chamadas simultâneas ainda é MUITO mais que o pool
-  // consegue processar ao mesmo tempo -- e cada uma das 10 lê o PDF inteiro
-  // pra `ArrayBuffer` e mantém isso em memória até sua vez, então com 10
-  // PDFs de ~5MB cada em voo ao mesmo tempo (mais o OCR em paralelo pelo
-  // outro lado do Promise.all dentro de `extrairDadosPix`), a pressão de
-  // memória + a fila de requests de rede do Worker Cloudflare é o que
-  // trava a aba, não CPU de um render só. Reduzindo a concorrência REAL
-  // dentro do pacote (poucos PDFs sendo lidos/processados ao mesmo tempo,
-  // alinhado ao tamanho do pool), o pacote de 10 ainda é a unidade
-  // "visível" de progresso, mas o trabalho de fato roda em ondas menores.
-  async function processarEmLotes<T>(
-    itens: T[],
-    tamanhoLote: number,
-    tarefa: (item: T) => Promise<void>,
-  ) {
-    for (let inicio = 0; inicio < itens.length; inicio += tamanhoLote) {
-      const pacote = itens.slice(inicio, inicio + tamanhoLote);
-
-      let proximoNoPacote = 0;
-      async function processador() {
-        while (proximoNoPacote < pacote.length) {
-          const item = pacote[proximoNoPacote++];
-          if (item === undefined) continue;
-          try {
-            await tarefa(item);
-          } catch {
-            // erro de um item não derruba os outros -- mesma garantia de
-            // antes (Promise.allSettled), só que agora com concorrência
-            // limitada em vez de todos de uma vez.
-          }
-        }
-      }
-
-      await Promise.all(
-        Array.from({ length: Math.min(CONCORRENCIA_REAL_DENTRO_DO_PACOTE, pacote.length) }, () =>
-          processador(),
-        ),
-      );
-    }
-  }
-
-  // Pipeline 100% client-side: Pix lido do QR no navegador e só um recorte
-  // do topo da página (código/nome/vencimento) vai pro Cloudflare Worker de
-  // OCR (ver src/lib/pixWorkerClient.ts)
-  // -- o PDF em si NUNCA é enviado pro backend pra ser processado. O backend
-  // só entra depois, pra: 1) guardar o PDF já pronto no Storage e associá-lo
-  // ao cliente casado (POST /clientes/:id/pdf, repasse puro de bytes -- sem
-  // OCR/render no servidor) e 2) registrar a extração na tabela de auditoria
-  // (POST /boletos/salvar-pix, só JSON). Processa em pacotes de 10 -- ver
-  // TAMANHO_LOTE_EXTRACAO/processarEmLotes.
-  async function extrair() {
-    if (!arquivos.length) return;
+  // Pipeline 100% no navegador: o Pix vem do QR e Código/vencimento/valor/nome do texto embutido ou do OCR local (nada do PDF sai do
+  // navegador). O backend só entra depois, pra: 1) guardar o PDF no Storage e associá-lo ao cliente casado (POST /clientes/:id/pdf) e
+  // 2) registrar a extração (POST /boletos/salvar-pix, só JSON).
+  // [2026-12] Cada PDF vira uma linha do relatório do lote; `somenteIds` reprocessa só os que falharam. Se o PDF não puder ser anexado ao cliente
+  // (erro de rede/servidor), o Pix AINDA é salvo -- o que a planilha precisa -- e o aviso fica no detalhe da linha.
+  async function extrair(somenteIds?: number[]) {
+    if (!somenteIds && !arquivos.length) return;
     setEnviando(true);
     setErroEnvio(null);
-    const total = arquivos.length;
-    setResumoEnvio({ total, processados: 0, sucesso: 0, falha: 0 });
+    if (somenteIds) lote.recolocarNaFila(somenteIds);
+    else lote.iniciar(arquivos);
+    const ids = somenteIds ?? arquivos.map((_, i) => i);
+    const casar = criarCasadorPorArquivo(clientes); // nomes normalizados uma vez só (antes: a cada arquivo)
 
-    await processarEmLotes(arquivos, TAMANHO_LOTE_EXTRACAO, async (arquivo) => {
+    await processarComPool(ids, leitoresAtuais(), async (id) => {
+      const arquivo = lote.arquivo(id);
+      if (!arquivo) return;
+      const t0 = Date.now();
+      lote.atualizar(id, { situacao: "lendo" });
       try {
-        const dados = await extrairDadosPix(arquivo, arquivo.name);
-
-        // Casa o arquivo com um cliente já cadastrado pelo nome (100% no
-        // navegador, contra a lista de clientes já carregada -- ver
-        // clienteMatch.ts). [2026-09] Isso NÃO depende mais de ter achado o
-        // Pix -- antes, `dados === null` (Worker sem achar Pix: boleto
-        // grande demais pro limite de 1MB por página do OCR, layout raro,
-        // Worker fora do ar) fazia a função retornar ANTES de sequer tentar
-        // casar/subir o PDF, mesmo o casamento por nome nada tendo a ver com
-        // o resultado do Worker. Relatado: "o worker tá impedindo o
-        // casamento dos PDFs com clientes por causa do limite de 1mb" --
-        // agora sobe/associa o PDF de qualquer forma; só o código Pix é que
-        // fica ausente nesse caso (`dados` pode ser `null` aqui -- passado
-        // como está pro terceiro parâmetro de `uploadPdf`, que só reextrai
-        // via Worker se receber `undefined`, nunca `null`).
-        const clienteCasado = casarClientePorArquivo(arquivo.name, clientes);
-        if (clienteCasado) {
-          await api.clientes.uploadPdf(clienteCasado.id, arquivo, dados);
-        }
+        const { dados, cabecalho } = await extrairDadosPixCompleto(arquivo, arquivo.name);
+        // Casa o arquivo com um cliente já cadastrado pelo nome do arquivo (no navegador, contra a lista já carregada). Isso NÃO depende de
+        // ter achado o Pix: sem Pix mas com cliente, o PDF ainda é anexado a ele.
+        const clienteCasado = casar(arquivo.name);
+        lote.atualizar(id, {
+          situacao: "enviando",
+          pix: Boolean(dados),
+          codigo: cabecalho?.codigo ?? null,
+          vencimento: cabecalho?.vencimento ?? null,
+          valor: cabecalho?.valor ?? null,
+          nomeLido: cabecalho?.nome ?? null,
+          motivo: cabecalho?.motivo ?? null,
+          cliente: clienteCasado?.nome ?? null,
+        });
 
         if (!dados && !clienteCasado) {
-          // Nem achou Pix nem achou cliente pra esse arquivo -- nada foi
-          // feito com ele de verdade, conta como falha (igual antes).
-          setResumoEnvio((prev) =>
-            prev ? { ...prev, processados: prev.processados + 1, falha: prev.falha + 1 } : prev,
-          );
+          // Nem Pix nem cliente pra esse arquivo -- nada foi feito com ele de verdade.
+          lote.atualizar(id, {
+            situacao: "falha",
+            detalhe:
+              "Pix não encontrado no PDF e nenhum cliente cadastrado com esse nome de arquivo.",
+            ms: Date.now() - t0,
+          });
           return;
         }
 
-        // Mantém o histórico na tela "Extrações" abaixo -- só quando achou
-        // Pix (é isso que a tabela `pix_extracoes` registra); se já achamos
-        // o cliente aqui, manda o id direto (evita o backend ter que
-        // adivinhar de novo); sem casamento, a pessoa ainda pode vincular
-        // manualmente na lista (botão "Vincular").
+        let avisoPdf = "";
+        if (clienteCasado) {
+          try {
+            await api.clientes.uploadPdf(clienteCasado.id, arquivo, dados);
+          } catch (e) {
+            if (!dados) throw e; // sem Pix, anexar o PDF era a única coisa a fazer
+            avisoPdf = ` O PDF não foi anexado ao cliente (${(e as Error).message}); o Pix foi salvo.`;
+          }
+        }
+
         if (dados) {
           await api.boletos.salvarPix({
             pixCopiaCola: dados.pixCopiaCola,
@@ -455,23 +413,34 @@ function Pix() {
             cpf: dados.cpf,
             leituraMotivo: dados.leituraMotivo,
           });
+          lote.atualizar(id, {
+            situacao: clienteCasado ? "salvo" : "salvo_sem_cliente",
+            detalhe:
+              (clienteCasado
+                ? "PDF anexado ao cliente."
+                : "Nenhum cliente cadastrado com esse nome de arquivo — vincule na lista abaixo.") +
+              avisoPdf,
+            ms: Date.now() - t0,
+          });
+        } else {
+          lote.atualizar(id, {
+            situacao: "sem_pix",
+            detalhe: `Pix não encontrado no PDF (pode ser imagem de baixa resolução: cole a chave na ficha do cliente). PDF anexado a ${clienteCasado!.nome}.`,
+            ms: Date.now() - t0,
+          });
         }
-
-        setResumoEnvio((prev) =>
-          prev ? { ...prev, processados: prev.processados + 1, sucesso: prev.sucesso + 1 } : prev,
-        );
       } catch (e) {
-        // Um arquivo com erro (Worker fora do ar, PDF corrompido, falha ao
-        // salvar) não derruba o resto do pacote -- só esse item conta como
-        // falha e os demais do pacote continuam normalmente.
-        setErroEnvio((e as Error).message);
-        setResumoEnvio((prev) =>
-          prev ? { ...prev, processados: prev.processados + 1, falha: prev.falha + 1 } : prev,
-        );
+        // Um arquivo com erro (rede, servidor, PDF corrompido) não derruba o resto: só essa linha vira falha.
+        lote.atualizar(id, {
+          situacao: "falha",
+          detalhe: (e as Error).message,
+          ms: Date.now() - t0,
+        });
       }
     });
 
-    setArquivos([]);
+    lote.finalizar();
+    if (!somenteIds) setArquivos([]);
     setEnviando(false);
     await carregar();
   }
@@ -494,30 +463,45 @@ function Pix() {
     if (!arquivos.length) return;
     setEnviando(true);
     setErroEnvio(null);
-    const total = arquivos.length;
-    setResumoEnvio({ total, processados: 0, sucesso: 0, falha: 0 });
+    lote.iniciar(arquivos);
 
-    for (const arquivo of arquivos) {
+    for (let id = 0; id < arquivos.length; id++) {
+      const arquivo = arquivos[id]!;
+      const t0 = Date.now();
+      lote.atualizar(id, { situacao: "enviando" });
       try {
         const resultado = await api.pix.extrairNoServidor(arquivo);
-        setResumoEnvio((prev) =>
-          prev
-            ? {
-                ...prev,
-                processados: prev.processados + 1,
-                sucesso: prev.sucesso + (resultado?.encontrado ? 1 : 0),
-                falha: prev.falha + (resultado?.encontrado ? 0 : 1),
-              }
-            : prev,
-        );
+        if (resultado?.encontrado) {
+          lote.atualizar(id, {
+            situacao: resultado.cliente_id ? "salvo" : "salvo_sem_cliente",
+            pix: true,
+            codigo: resultado.codigo ?? null,
+            vencimento: resultado.vencimento ?? null,
+            valor: resultado.valor ?? null,
+            nomeLido: resultado.nome ?? null,
+            cliente: resultado.cliente_nome ?? null,
+            detalhe: resultado.cliente_id
+              ? "Pix salvo no cliente."
+              : "Nenhum cliente cadastrado com esse nome de arquivo — vincule na lista abaixo.",
+            ms: Date.now() - t0,
+          });
+        } else {
+          lote.atualizar(id, {
+            situacao: "sem_pix",
+            detalhe: "O servidor não achou o Pix neste PDF.",
+            ms: Date.now() - t0,
+          });
+        }
       } catch (e) {
-        setErroEnvio((e as Error).message);
-        setResumoEnvio((prev) =>
-          prev ? { ...prev, processados: prev.processados + 1, falha: prev.falha + 1 } : prev,
-        );
+        lote.atualizar(id, {
+          situacao: "falha",
+          detalhe: (e as Error).message,
+          ms: Date.now() - t0,
+        });
       }
     }
 
+    lote.finalizar();
     setArquivos([]);
     setEnviando(false);
     await carregar();
@@ -539,7 +523,7 @@ function Pix() {
       const total = lista.length;
       setResumoVerificacao({ total, processados: 0, encontrados: 0, semSucesso: 0 });
 
-      await processarEmLotes(lista, TAMANHO_LOTE_EXTRACAO, async (cliente) => {
+      await processarComPool(lista, leitoresAtuais(), async (cliente) => {
         try {
           if (!cliente.pdf_url) throw new Error("sem pdf_url");
           // `cliente.pdf_url` é um path do proxy autenticado (ver
@@ -611,11 +595,13 @@ function Pix() {
         <div className="space-y-6">
           <SectionCard
             titulo="Enviar faturas"
-            descricao={`Selecione um ou mais PDFs de fatura para extrair a chave PIX. Sem limite de quantidade -- os arquivos são processados em pacotes.`}
+            descricao={`Selecione um ou mais PDFs de fatura para extrair a chave PIX. Sem limite de quantidade -- vários PDFs são lidos ao mesmo tempo, conforme o seu computador.`}
             acoes={
               <Botao
                 variante="primary"
-                onClick={modoExtracao === "servidor" ? extrairNoServidor : extrair}
+                onClick={() =>
+                  modoExtracao === "servidor" ? void extrairNoServidor() : void extrair()
+                }
                 disabled={enviando || arquivos.length === 0}
               >
                 {enviando ? "Enviando…" : "Extrair PIX"}
@@ -664,6 +650,32 @@ function Pix() {
                 </Aviso>
               )}
 
+              {modoExtracao === "navegador" && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-subtle font-medium">PDFs lidos ao mesmo tempo:</span>
+                  <Seletor
+                    value={leitoresSel}
+                    disabled={enviando}
+                    onChange={(e) => {
+                      setLeitoresSel(e.target.value);
+                      definirLeitores(e.target.value === "auto" ? null : Number(e.target.value));
+                    }}
+                    aria-label="PDFs lidos ao mesmo tempo"
+                    className="h-8 w-auto text-xs"
+                  >
+                    <option value="auto">Automático ({leitoresAuto})</option>
+                    {Array.from({ length: LEITORES_MAXIMO }, (_, i) => i + 1).map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </Seletor>
+                  <span className="text-subtle">
+                    Mais = mais rápido, mas usa mais memória e processador do computador.
+                  </span>
+                </div>
+              )}
+
               <Dropzone onFiles={adicionarArquivos} />
 
               {arquivos.length > 0 && (
@@ -699,57 +711,20 @@ function Pix() {
                 </>
               )}
 
-              {resumoEnvio && (
-                <div className="space-y-2">
-                  <div className="bg-surface-sunken h-1.5 w-full overflow-hidden rounded-full">
-                    <div
-                      className="bg-primary h-full rounded-full transition-all"
-                      style={{
-                        width: `${resumoEnvio.total ? (resumoEnvio.processados / resumoEnvio.total) * 100 : 0}%`,
-                      }}
-                    />
-                  </div>
-                  <p className="text-subtle text-xs">
-                    {resumoEnvio.processados} / {resumoEnvio.total} processado(s)
-                    {resumoEnvio.processados > 0 && (
-                      <>
-                        {" — "}
-                        <span className="text-success">{resumoEnvio.sucesso} com sucesso</span>
-                        {resumoEnvio.falha > 0 && (
-                          <>
-                            {", "}
-                            <span className="text-destructive">{resumoEnvio.falha} com falha</span>
-                          </>
-                        )}
-                      </>
-                    )}
-                    {!enviando &&
-                      resumoEnvio.processados === resumoEnvio.total &&
-                      resumoEnvio.total > 0 &&
-                      " — concluído."}
-                  </p>
-                  {!enviando &&
-                    resumoEnvio.processados === resumoEnvio.total &&
-                    resumoEnvio.falha > 0 && (
-                      // [2026-09] Nem toda falha é um bug pra investigar: alguns
-                      // boletos vêm com a página inteira rasterizada numa imagem
-                      // de baixa resolução (confirmado com um da Claro) -- o QR
-                      // do Pix nesses casos fica pequeno/borrado demais pra
-                      // qualquer scanner ler, em qualquer resolução de render.
-                      // Colar manualmente na ficha do cliente é o caminho.
-                      <Aviso tone="info">
-                        Quem falhou pode ter a chave PIX colada manualmente na ficha do cliente (aba
-                        Clientes) -- alguns boletos vêm como imagem de baixa resolução e o QR fica
-                        ilegível pra qualquer scanner, não é necessariamente um problema no PDF em
-                        si.
-                      </Aviso>
-                    )}
-                </div>
-              )}
-
               {erroEnvio && <Aviso tone="danger">{erroEnvio}</Aviso>}
             </div>
           </SectionCard>
+
+          {lote.itens.length > 0 && (
+            <RelatorioLote
+              itens={lote.itens}
+              inicio={lote.inicio}
+              fim={lote.fim}
+              ativo={enviando}
+              onReprocessar={(ids) => void extrair(ids)}
+              onFechar={lote.limpar}
+            />
+          )}
 
           <SectionCard
             titulo="Extrações"
@@ -858,7 +833,7 @@ function Pix() {
             ) : carregando ? (
               <TabelaWrap>
                 <tbody>
-                  <LinhasEsqueleto colunas={7} />
+                  <LinhasEsqueleto colunas={9} />
                 </tbody>
               </TabelaWrap>
             ) : extracoes.length === 0 ? (
@@ -874,115 +849,137 @@ function Pix() {
                 descricao="Nada bate com a pesquisa ou com os filtros. Tente outro nome, arquivo ou pedaço da chave, ou limpe os filtros."
               />
             ) : (
-              <TabelaWrap compact>
-                <colgroup>
-                  <col className="w-[18%]" />
-                  <col className="w-[14%]" />
-                  <col className="w-[20%]" />
-                  <col className="w-[10%]" />
-                  <col className="w-[14%]" />
-                  <col className="w-[10%]" />
-                  <col className="w-[14%]" />
-                </colgroup>
-                <thead>
-                  <tr className="border-border border-b">
-                    <th className="th-cell whitespace-normal">Arquivo</th>
-                    <th className="th-cell whitespace-normal">Cliente</th>
-                    <th className="th-cell whitespace-normal">Chave PIX</th>
-                    <th className="th-cell whitespace-normal">Vencimento</th>
-                    <th className="th-cell whitespace-normal">Status</th>
-                    <th className="th-cell whitespace-normal">Data</th>
-                    <th className="th-cell text-right whitespace-normal">Ações</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {extracoesPaginadas.map((e) => {
-                    const info = statusInfo[e.status] ?? statusInfo.aguardando;
-                    return (
-                      <tr key={e.id} className="border-border border-t align-top">
-                        <td className="td-cell">
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <FileText className="text-subtle size-3.5 shrink-0" />
-                            <span className="min-w-0 truncate" title={e.arquivo}>
-                              {e.arquivo}
-                            </span>
-                          </span>
-                          {/* [2026-12] O que foi LIDO do PDF e casa a linha da planilha. Sem Código, a planilha não encontra este PDF. */}
-                          {e.pix_code && (
-                            <p
-                              className={`mt-0.5 text-[11px] ${e.codigo ? "text-subtle" : "text-warning"}`}
-                              title="Código (OS) lido do PDF -- é com ele (e com o vencimento) que a planilha casa este Pix"
-                            >
-                              Código: {e.codigo ? e.codigo.replace(/^.*\//, "").replace(/^0+/, "") : "não lido"}
-                              {!e.codigo && " — não vai casar na planilha"}
-                            </p>
-                          )}
-                          {/* [2026-12] Por que faltou Código/vencimento (OCR local indisponível, Worker falhou...). */}
-                          {e.pix_code && descreverMotivoLeitura(e.leitura_motivo) && (
-                            <p className="text-warning mt-0.5 text-[11px]">{descreverMotivoLeitura(e.leitura_motivo)}</p>
-                          )}
-                        </td>
-                        <td className="td-cell">
-                          <span className="block truncate" title={e.cliente_nome ?? undefined}>
-                            {e.cliente_nome ?? <span className="text-subtle">Não vinculado</span>}
-                          </span>
-                        </td>
-                        <td className="td-cell">
-                          {e.pix_code ? (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[68rem] border-collapse text-left">
+                  <thead>
+                    <tr className="border-border border-b">
+                      <th className="th-cell">Arquivo</th>
+                      <th className="th-cell">Cliente</th>
+                      <th className="th-cell">Código (OS)</th>
+                      <th className="th-cell">Vencimento</th>
+                      <th className="th-cell">Valor</th>
+                      <th className="th-cell">Chave PIX</th>
+                      <th className="th-cell">Status</th>
+                      <th className="th-cell">Data</th>
+                      <th className="th-cell text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {extracoesPaginadas.map((e) => {
+                      const info = statusInfo[e.status] ?? statusInfo.aguardando;
+                      const motivo = e.pix_code ? descreverMotivoLeitura(e.leitura_motivo) : null;
+                      return (
+                        <tr key={e.id} className="border-border border-t align-top">
+                          <td className="td-cell max-w-[15rem]">
                             <span className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                className="min-w-0 truncate font-mono text-xs"
-                                title={e.pix_code}
-                              >
-                                {e.pix_code}
+                              <FileText className="text-subtle size-3.5 shrink-0" />
+                              <span className="min-w-0 truncate" title={e.arquivo}>
+                                {e.arquivo}
                               </span>
-                              <CopiarChave valor={e.pix_code} />
                             </span>
-                          ) : (
-                            <span className="text-subtle">—</span>
-                          )}
-                        </td>
-                        <td className="td-cell whitespace-nowrap text-xs">
-                          {/* [2026-12] Vencimento lido do boleto: a planilha só casa com vencimento EXATAMENTE igual. */}
-                          {e.vencimento ? (
-                            <span className="font-medium tabular-nums">{paraBr(e.vencimento) || e.vencimento}</span>
-                          ) : (
-                            <span className="text-warning" title="O vencimento não foi lido deste PDF -- a planilha não vai casar este Pix">
-                              não lido
+                          </td>
+                          <td className="td-cell max-w-[13rem]">
+                            <span className="block truncate" title={e.cliente_nome ?? undefined}>
+                              {e.cliente_nome ?? <span className="text-subtle">Não vinculado</span>}
                             </span>
-                          )}
-                        </td>
-                        <td className="td-cell">
-                          <div className="space-y-1">
-                            <StatusPill tone={info.tone} dot pulse={e.status === "processando"}>
-                              {info.label}
-                            </StatusPill>
-                            {e.erro && (
-                              <p className="text-destructive text-[11px] text-pretty">{e.erro}</p>
-                            )}
-                          </div>
-                        </td>
-                        <td className="td-cell text-subtle text-xs">{formatarData(e.criado_em)}</td>
-                        <td className="td-cell">
-                          <div className="flex flex-wrap justify-end gap-2">
-                            {!e.cliente_id && (
-                              <Botao
-                                tamanho="sm"
-                                variante="ghost"
-                                onClick={() => abrirVinculo(e)}
-                                className="whitespace-nowrap"
+                          </td>
+                          <td className="td-cell whitespace-nowrap text-xs">
+                            {/* [2026-12] O que foi LIDO do PDF e casa a linha da planilha. Sem Código, a planilha não encontra este PDF. */}
+                            {e.codigo ? (
+                              <span
+                                className="font-mono font-medium tabular-nums"
+                                title="Código (OS) lido do PDF -- é com ele (e com o vencimento) que a planilha casa este Pix"
                               >
-                                <Link2 className="size-3.5" />
-                                Vincular
-                              </Botao>
+                                {e.codigo}
+                              </span>
+                            ) : e.pix_code ? (
+                              <span
+                                className="text-warning"
+                                title="O Código não foi lido deste PDF -- a planilha não vai casar este Pix"
+                              >
+                                não lido
+                              </span>
+                            ) : (
+                              <span className="text-subtle">—</span>
                             )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </TabelaWrap>
+                            {/* Por que faltou Código/vencimento (OCR indisponível, erro ao abrir o PDF...). */}
+                            {motivo && (
+                              <p className="text-warning mt-0.5 max-w-[14rem] text-[11px] whitespace-normal">
+                                {motivo}
+                              </p>
+                            )}
+                          </td>
+                          <td className="td-cell whitespace-nowrap text-xs">
+                            {/* [2026-12] Vencimento lido do boleto: a planilha só casa com vencimento EXATAMENTE igual. */}
+                            {e.vencimento ? (
+                              <span className="font-medium tabular-nums">
+                                {paraBr(e.vencimento) || e.vencimento}
+                              </span>
+                            ) : e.pix_code ? (
+                              <span
+                                className="text-warning"
+                                title="O vencimento não foi lido deste PDF -- a planilha não vai casar este Pix"
+                              >
+                                não lido
+                              </span>
+                            ) : (
+                              <span className="text-subtle">—</span>
+                            )}
+                          </td>
+                          <td className="td-cell whitespace-nowrap text-xs tabular-nums">
+                            {e.valor ? e.valor : <span className="text-subtle">—</span>}
+                          </td>
+                          <td className="td-cell max-w-[14rem]">
+                            {e.pix_code ? (
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <span
+                                  className="min-w-0 truncate font-mono text-xs"
+                                  title={e.pix_code}
+                                >
+                                  {e.pix_code}
+                                </span>
+                                <CopiarChave valor={e.pix_code} />
+                              </span>
+                            ) : (
+                              <span className="text-subtle">—</span>
+                            )}
+                          </td>
+                          <td className="td-cell">
+                            <div className="space-y-1">
+                              <StatusPill tone={info.tone} dot pulse={e.status === "processando"}>
+                                {info.label}
+                              </StatusPill>
+                              {e.erro && (
+                                <p className="text-destructive max-w-[14rem] text-[11px] text-pretty">
+                                  {e.erro}
+                                </p>
+                              )}
+                            </div>
+                          </td>
+                          <td className="td-cell text-subtle text-xs whitespace-nowrap">
+                            {formatarData(e.criado_em)}
+                          </td>
+                          <td className="td-cell">
+                            <div className="flex flex-wrap justify-end gap-2">
+                              {!e.cliente_id && (
+                                <Botao
+                                  tamanho="sm"
+                                  variante="ghost"
+                                  onClick={() => abrirVinculo(e)}
+                                  className="whitespace-nowrap"
+                                >
+                                  <Link2 className="size-3.5" />
+                                  Vincular
+                                </Botao>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
             <Paginacao
               paginaAtual={paginaSegura}
@@ -1066,7 +1063,7 @@ function Pix() {
                 {[
                   {
                     titulo: "1. Envie a fatura",
-                    descricao: `Faça upload de um ou mais PDFs de fatura, um por cliente. Processado em pacotes de ${TAMANHO_LOTE_EXTRACAO}.`,
+                    descricao: `Faça upload de um ou mais PDFs de fatura, um por cliente. Lidos vários ao mesmo tempo, conforme o seu computador.`,
                   },
                   {
                     titulo: "2. Extração automática",
