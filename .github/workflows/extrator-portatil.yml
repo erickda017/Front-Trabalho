@@ -1,0 +1,22 @@
+# Gera a versão PORTÁTIL do extrator local (Windows x64, com o Node.js dentro) para rodar em PC sem instalar nada.
+# Como usar: aba Actions > "Extrator local portátil" > Run workflow; depois baixe o artefato "Extrator-Local-win32-x64".
+name: Extrator local portátil
+on:
+  workflow_dispatch:
+jobs:
+  empacotar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+        working-directory: extrator-local
+      - run: node --experimental-strip-types empacotar.mjs
+        working-directory: extrator-local
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Extrator-Local-win32-x64
+          path: extrator-local/dist/Extrator-Local-win32-x64.zip
+          retention-days: 30
