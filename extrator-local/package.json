@@ -1,0 +1,19 @@
+{
+  "name": "extrator-local-faturas",
+  "private": true,
+  "type": "module",
+  "description": "Extrai Pix/Código/vencimento/valor de centenas de PDFs no PC (todos os núcleos) e envia ao site.",
+  "scripts": {
+    "start": "node --experimental-strip-types servidor.mjs",
+    "teste": "node --experimental-strip-types teste-fluxo.mjs"
+  },
+  "engines": { "node": ">=22.6" },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.53",
+    "@tesseract.js-data/por": "^1.0.0",
+    "jsqr": "^1.4.0",
+    "jszip": "^3.10.1",
+    "pdfjs-dist": "4.10.38",
+    "tesseract.js": "^7.0.0"
+  }
+}
