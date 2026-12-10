@@ -7,6 +7,13 @@ valor, nome e CPF ficam em "Pix extraídos" e a planilha casa normalmente ao cli
 A leitura é a **mesma** do navegador (`src/lib/camposBoleto.ts` + `ocrLocal.ts`: texto embutido → OCR local; Worker externo desligado) e o Pix vem do QR
 com o mesmo método do site (`lib/pixQr.mjs`, CRC conferido). Só muda que aqui há N leitores em paralelo, sem limite de aba nem de RAM do Render.
 
+## Versão portátil (PC da empresa, sem instalar nada)
+
+`node --experimental-strip-types empacotar.mjs [--com-env]` (ou o workflow "Extrator local portátil" na aba Actions do GitHub) gera
+`dist/Extrator-Local-win32-x64.zip` (~65 MB): pasta com `node.exe` oficial (SHA-256 conferido), dependências já instaladas para Windows,
+`INICIAR.bat` e `LEIA-ME.txt`. No PC de destino: descompactar em pasta gravável e dar dois cliques em `INICIAR.bat`; não precisa de Node, instalador nem administrador.
+`--com-env` já embute os endereços do site (só URLs e chave anon pública; nunca senha). Se a TI bloquear a execução de `.bat`/`.exe` não assinados, isso não tem como ser contornado.
+
 ## Como usar
 
 1. Instale o [Node.js](https://nodejs.org) (LTS, versão 22.6 ou mais nova). Baixe/clone o repositório do front.
