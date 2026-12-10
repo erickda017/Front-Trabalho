@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Extrator local de faturas</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --tx:#1b1f24; --mut:#667085; --bd:#e3e6eb; --ac:#1f6feb; --ok:#1a7f37; --warn:#9a6700; --err:#c62828; --bar:#e8ebf0; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12161b; --card:#1a2028; --tx:#e8ecf1; --mut:#97a3b2; --bd:#2a323d; --ac:#58a6ff; --ok:#3fb950; --warn:#d29922; --err:#f85149; --bar:#2a323d; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--tx); }
+  main { max-width:1180px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; } .sub { color:var(--mut); margin:0 0 18px; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:12px; padding:16px; margin-bottom:14px; }
+  .card h2 { font-size:15px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+  .n { display:inline-grid; place-items:center; width:22px; height:22px; border-radius:50%; background:var(--ac); color:#fff; font-size:12px; }
+  label { display:block; font-size:13px; color:var(--mut); margin:8px 0 3px; }
+  input[type=text], input[type=password], input[type=email], input[type=number] { width:100%; padding:8px 10px; border:1px solid var(--bd); border-radius:8px; background:var(--bg); color:var(--tx); font:inherit; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px 14px; }
+  button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--bd); background:var(--card); color:var(--tx); cursor:pointer; }
+  button.p { background:var(--ac); border-color:var(--ac); color:#fff; font-weight:600; } button:disabled { opacity:.5; cursor:not-allowed; }
+  button.p.grande { padding:11px 22px; font-size:16px; }
+  .linha { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .mut { color:var(--mut); font-size:13px; }
+  .drop { border:2px dashed var(--bd); border-radius:10px; padding:16px; text-align:center; color:var(--mut); margin-top:10px; }
+  .drop.sobre { border-color:var(--ac); color:var(--ac); }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
+  .barra { height:12px; background:var(--bar); border-radius:99px; overflow:hidden; margin:10px 0 6px; } .barra > div { height:100%; background:var(--ac); width:0; transition:width .3s; }
+  .nums { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-top:10px; }
+  .num { background:var(--bg); border:1px solid var(--bd); border-radius:10px; padding:8px 10px; } .num b { display:block; font-size:20px; } .num span { font-size:12px; color:var(--mut); }
+  .aviso { padding:10px 12px; border-radius:10px; margin-top:10px; background:color-mix(in srgb,var(--ok) 14%,transparent); border:1px solid var(--ok); }
+  .aviso.e { background:color-mix(in srgb,var(--err) 12%,transparent); border-color:var(--err); }
+  .tabela { max-height:520px; overflow:auto; border:1px solid var(--bd); border-radius:10px; margin-top:10px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; } th,td { padding:6px 9px; text-align:left; border-bottom:1px solid var(--bd); white-space:nowrap; }
+  th { position:sticky; top:0; background:var(--card); z-index:1; } td.nome { max-width:300px; overflow:hidden; text-overflow:ellipsis; } td.det { white-space:normal; min-width:240px; color:var(--mut); }
+  .tag { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; background:var(--bar); }
+  .tag.enviado { background:color-mix(in srgb,var(--ok) 20%,transparent); color:var(--ok); } .tag.erro_leitura,.tag.erro_envio { background:color-mix(in srgb,var(--err) 18%,transparent); color:var(--err); }
+  .tag.sem_pix { background:color-mix(in srgb,var(--warn) 20%,transparent); color:var(--warn); } .tag.lendo,.tag.enviando { background:color-mix(in srgb,var(--ac) 20%,transparent); color:var(--ac); }
+  .filtros button.on { background:var(--ac); color:#fff; border-color:var(--ac); } .oculto { display:none !important; }
+  details summary { cursor:pointer; color:var(--mut); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Extrator local de faturas</h1>
+  <p class="sub">Lê os PDFs aqui no seu computador (todos os núcleos) e manda o resultado para o site, como se tivesse sido extraído lá. Depois é só clicar em <b>Atualizar Pix</b> na planilha.</p>
+
+  <section class="card" id="cx">
+    <h2><span class="n">1</span> Conectar ao seu site <span id="cxEstado" class="mut"></span></h2>
+    <div id="cxForm">
+      <div class="grid">
+        <div><label>E-mail do site</label><input type="email" id="email" autocomplete="username"></div>
+        <div><label>Senha</label><input type="password" id="senha" autocomplete="current-password"></div>
+      </div>
+      <div class="linha" style="margin-top:10px"><button class="p" id="entrar">Entrar</button><span id="cxMsg" class="mut"></span></div>
+      <details style="margin-top:10px"><summary>Endereços do site (já vêm preenchidos se o arquivo .env do site estiver na pasta acima)</summary>
+        <div class="grid">
+          <div><label>Endereço da API (termina em /api)</label><input type="text" id="api" placeholder="https://seu-backend.onrender.com/api"></div>
+          <div><label>Endereço do Supabase</label><input type="text" id="supabase" placeholder="https://xxxx.supabase.co"></div>
+          <div><label>Chave anon do Supabase (pública)</label><input type="text" id="anon" placeholder="eyJ..."></div>
+        </div>
+        <p class="mut">São os mesmos valores VITE_API_URL, VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY configurados na Vercel.</p>
+      </details>
+    </div>
+    <div id="cxOk" class="oculto linha"><span class="ok">●</span> <span id="cxQuem"></span> <button id="sair">Sair</button></div>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">2</span> Escolher os PDFs</h2>
+    <label>Caminho de uma pasta (ou .zip) neste computador</label>
+    <div class="linha"><input type="text" id="caminho" style="flex:1;min-width:260px" placeholder="Ex.: C:\Users\voce\Downloads\faturas"><button id="buscar">Carregar</button></div>
+    <div class="drop" id="drop">ou arraste os PDFs / a pasta para cá &nbsp;·&nbsp; <button id="pickPasta">Escolher pasta…</button> <button id="pickArqs">Escolher arquivos…</button>
+      <input type="file" id="filePasta" webkitdirectory multiple class="oculto"><input type="file" id="fileArqs" accept=".pdf,.zip" multiple class="oculto"></div>
+    <div id="fonteMsg" class="mut" style="margin-top:8px"></div>
+  </section>
+
+  <section class="card">
+    <h2><span class="n">3</span> Extrair e enviar</h2>
+    <div class="grid">
+      <div><label>PDFs lidos ao mesmo tempo <span class="mut" id="dicaThreads"></span></label><input type="number" id="threads" min="1" max="32"></div>
+      <div>
+        <label style="margin-top:22px"><input type="checkbox" id="pular" checked> Pular o que já foi enviado antes</label>
+        <label style="margin-top:4px"><input type="checkbox" id="anexar" checked> Guardar o PDF no cliente encontrado (igual ao site)</label>
+        <label style="margin-top:4px"><input type="checkbox" id="soExtrair"> Só extrair (não enviar agora — gera só o relatório)</label>
+      </div>
+    </div>
+    <div class="linha" style="margin-top:12px">
+      <button class="p grande" id="iniciar" disabled>Iniciar</button>
+      <button id="pausar" class="oculto">Pausar</button><button id="continuar" class="oculto">Continuar</button><button id="parar" class="oculto">Parar</button>
+      <button id="enviarLidos" class="oculto">Enviar os que faltam</button><button id="reler" class="oculto">Ler de novo os com erro</button>
+      <a id="csv" href="/api/relatorio.csv" class="oculto"><button>Baixar relatório (CSV)</button></a>
+    </div>
+    <div id="erro" class="aviso e oculto"></div>
+    <div id="fim" class="aviso oculto"></div>
+    <div class="barra"><div id="barra"></div></div>
+    <div class="mut" id="progTxt"></div>
+    <div class="nums" id="nums"></div>
+  </section>
+
+  <section class="card">
+    <h2>Resultado por arquivo</h2>
+    <div class="linha filtros" id="filtros"></div>
+    <div class="tabela"><table><thead><tr><th>Arquivo</th><th>Situação</th><th>Código (OS)</th><th>Vencimento</th><th>Valor</th><th>Nome lido</th><th>Pix</th><th>Detalhe</th></tr></thead><tbody id="corpo"></tbody></table></div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1851,3 +1851,22 @@ Medido com **21 PDFs reais** (4 de `testes/pdfs/` + 17 de um zip de teste; todos
 - Script: `node --experimental-strip-types scripts/validar-leitura-pdfs.ts <pasta|zip> --paralelo=2` (confere Código/vencimento/valor; sai com erro se algo sair ERRADO ou faltar Código/vencimento).
 - **Dados pessoais**: o zip de 17 PDFs (`teste[.zip` na raiz, enviado ao repositório pelo dono) e `testes/pdfs/` têm nome/endereço/CPF de clientes reais. Os valores esperados do zip NÃO foram commitados.
   Recomendado: anonimizar ou tirar esses PDFs do repositório e do histórico.
+
+### Bug corrigido: `invalid input syntax for type numeric: "100,20"` ao subir PDFs em /pix — 2026-12
+Depois que o valor passou a ser lido pelo OCR local (Fase 2, Worker desligado), ele chega no formato do boleto ("100,20", "1.234,56"). `clientes.valor` é
+`numeric`: o `POST /clientes/:id/pdf` (e a propagação do Pix) recusava, e a tela /pix mostrava a falha ("3 com sucesso, 3 com falha"). Correção no backend:
+`propagarDadosFatura` (`lib/faturaPropagacao.js`) normaliza o valor com `lib/valorMonetario.js` (`"100,20"`→`"100.20"`, `"1.234,56"`→`"1234.56"`, lixo é omitido,
+nunca derruba a gravação). `pix_extracoes.valor` é `text` e continua guardando o texto como lido. Testes: `valorMonetario.test.js`.
+
+### Extrator local (`Front-Trabalho/extrator-local/`) — 2026-12
+Para lotes de centenas de PDFs: ferramenta Node que roda no PC do operador, lê com todos os núcleos e envia ao site pelas MESMAS rotas da tela /pix
+(`/boletos/salvar-pix` e `/clientes/:id/pdf`), então o sistema não distingue — Pix extraídos, planilha ("Atualizar Pix") etc. funcionam igual.
+- **Leitura idêntica à do navegador**: importa `src/lib/camposBoleto.ts` + `ocrLocal.ts` (texto embutido → OCR local, Worker externo `desligado`) e `lib/pixQr.mjs`
+  (QR do Pix em Node, mesma estratégia do `pixExtractor.ts`/`extratorServidorPix.js`, com CRC; passadas da mais barata para a mais cara em TODAS as páginas —
+  a pág. 1 costuma ser folheto sem Pix). Threads (`worker_threads`, `lib/thread.mjs`) lêem 1 PDF cada; sugestão `núcleos−1` (limitada pela RAM, ~700 MB/leitor).
+  Medido (4 núcleos, 17 PDFs reais): 88 s (1 leitor), 49 s (2), 31 s (3), 29 s (4); Pix 17/17, Código 17/17, vencimento 17/17.
+- **Envio** (`lib/site.mjs`): login Supabase (e-mail/senha; senha não é salva), casa o arquivo com o cliente pelo nome (`casarClientePorArquivo`, mesma regra do site),
+  guarda o PDF no cliente (opcional) e grava a extração. Fila única a ~1,5 req/s (backend limita 600/5 min); 429/5xx/rede com nova tentativa; token renovado sozinho.
+- **Retomável**: `dados/enviados.json` (conteúdo+nome) evita duplicar ao repetir; "Só extrair" gera tabela/CSV sem enviar.
+- **Segurança**: só 127.0.0.1, confere Host/Origin, exige `X-Extrator`. `dados/` e `node_modules/` ficam fora do git; nunca commitar PDFs de clientes.
+- Teste: `npm run teste` (site de mentira local + PDFs de `testes/pdfs`).
