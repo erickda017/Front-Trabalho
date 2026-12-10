@@ -1,5 +1,6 @@
 // [2026-12] Traduz o código de motivo da leitura do PDF (ver motivoDaLeitura em camposBoleto.ts) para o operador.
-// "vencimento_nao_lido;ocr_local_indisponivel;worker_falhou" -> "Vencimento não lido — o leitor do navegador não carregou; o Worker falhou"
+// "vencimento_nao_lido;ocr_local_indisponivel:failed_to_fetch" -> "Vencimento não lido — o leitor do navegador não carregou (failed to fetch)"
+// (worker_falhou só existe em registros antigos, do tempo do Worker externo, hoje aposentado)
 const PARTES: Record<string, string> = {
   codigo_e_vencimento_nao_lidos: "Código e vencimento não lidos",
   codigo_nao_lido: "Código não lido",
@@ -14,6 +15,10 @@ export function descreverMotivoLeitura(motivo: string | null | undefined): strin
   const [principal, ...causas] = motivo.split(";").filter(Boolean);
   if (!principal) return null;
   const texto = PARTES[principal] ?? principal;
-  const porque = causas.map((c) => PARTES[c] ?? c);
+  const porque = causas.map((c) => {
+    const [codigo, detalhe] = c.split(":");
+    const texto = PARTES[codigo ?? c] ?? c;
+    return detalhe ? `${texto} (${detalhe.replace(/_/g, " ")})` : texto;
+  });
   return porque.length ? `${texto} — ${porque.join("; ")}` : texto;
 }

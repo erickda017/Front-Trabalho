@@ -1,56 +1,17 @@
-// Extração de dados do boleto: valor, vencimento e linha digitável vêm do
-// OCR feito pelo Worker `processo-de-pdf` (OCR.space) -- isso continua igual,
-// é texto impresso mesmo, o Worker sempre foi bom nisso.
+// Extração de dados do boleto, 100% no navegador do operador -- NENHUM serviço externo.
+//   - Pix "copia e cola": QR Code lido do bitmap da página (jsQR), ver `src/lib/pixExtractor.ts`.
+//   - Código (OS), vencimento, valor, nome: texto embutido -> OCR local (Tesseract.js servido do próprio site), ver `camposBoleto.ts`.
+// [2026-12] O Worker externo `processo-de-pdf` (OCR.space) foi APOSENTADO: nada do PDF sai mais do navegador (o nome do arquivo
+// permanece, por compatibilidade com quem importa `extrairDadosPixViaWorker`).
 //
-// [REESCRITO] O Pix "copia e cola" NÃO depende mais do Worker. Antes, o
-// Worker tentava achar o Pix chamando `unpdf.extractImages()` no PDF e
-// rodando jsQR nas imagens raster embutidas -- isso nunca funcionou de
-// forma confiável: falha silenciosa sempre que o QR é desenhado como VETOR
-// (retângulos via operador de desenho do PDF) em vez de vir como imagem
-// embutida, que é como muitos geradores de boleto desenham o QR pra ficar
-// nítido em qualquer resolução de impressão. `extractImages` simplesmente
-// não via nada nesse caso.
-//
-// Agora o Pix é extraído 100% LOCAL, renderizando a página num <canvas> via
-// pdfjs-dist e lendo o QR direto do bitmap com jsQR -- isso não depende de
-// como o QR foi desenhado no PDF, só de pixel. Ver `src/lib/pixExtractor.ts`
-// pra lógica completa (prioriza o canto inferior direito da página, onde o
-// Pix SEMPRE está nos boletos testados, com fallback de página inteira +
-// blocos pra casos fora do padrão) e o processamento em lotes de 10 PDFs.
-//
-// `pdfjs-dist` é importado dinamicamente (nunca no topo do módulo) dentro
-// de pixExtractor.ts porque este projeto roda com SSR (TanStack
-// Start/Nitro) -- ver comentário lá.
+// `pdfjs-dist` é importado dinamicamente (nunca no topo do módulo) porque este projeto roda com SSR (TanStack Start/Nitro).
 import { extrairPixLocal, extrairPixEmLotes } from "@/lib/pixExtractor";
-import { extrairCamposDoBoleto, type ModoWorker, type RespostaWorkerBruta } from "@/lib/camposBoleto";
+import { detalheCurto, extrairCamposDoBoleto } from "@/lib/camposBoleto";
 import type { AmbienteOcr } from "@/lib/ocrLocal";
 export { extrairPixEmLotes };
 
-const WORKER_URL =
-  (import.meta.env["VITE_WORKER_URL"] as string | undefined) ||
-  "https://processo-de-pdf.erickramiro2010.workers.dev";
-
-// [2026-12] Papel do Worker externo (OCR.space). PADRÃO: "desligado" -- o OCR local leu 21/21 Códigos e 21/21 vencimentos corretos (e 0 errados) nos PDFs
-// reais de teste, sem depender de serviço externo. "reserva" = chama o Worker só se o OCR local não achar Código/vencimento; "complemento" = também
-// tenta completar a linha digitável (que o OCR local não lê). Defina VITE_WORKER_MODO na Vercel para mudar.
-const MODO_WORKER = ((import.meta.env["VITE_WORKER_MODO"] as string | undefined) ?? "desligado") as ModoWorker;
-
 // PDFs lidos ao mesmo tempo pelo OCR local: cada leitor = 2 workers do Tesseract (~200MB). 2 em máquinas com 4+ núcleos, senão 1.
 const OCR_PARALELO = typeof navigator !== "undefined" && (navigator.hardwareConcurrency ?? 2) >= 4 ? 2 : 1;
-
-// Limite real do Worker/OCR.space (ver worker.js: OCR_SPACE_LIMIT_BYTES).
-const LIMITE_BYTES_WORKER = 1 * 1024 * 1024; // 1MB
-
-// Só duas faixas da página vão pro Worker, empilhadas num JPEG só: o TOPO
-// (nome, "Código" = OS da planilha do supervisor, vencimento, valor) e o
-// RODAPÉ (linha digitável). Fica em ~200KB, longe do limite de 1MB -- antes
-// mandávamos a página inteira e PDFs escaneados estouravam 413. Cabeçalho
-// fica na 1ª página ou, quando a 1ª é propaganda, na 2ª.
-const FRACAO_FAIXA = 0.12;
-const LARGURA_RECORTE_PX = 1800;
-
-// 30s: em lote grande o OCR.space às vezes passa de 20s sem estar fora do ar.
-const TIMEOUT_POR_PAGINA_MS = 30_000;
 
 export type DadosPix = {
   pixCopiaCola: string;
@@ -76,13 +37,6 @@ type CamposOcr = {
 };
 
 
-function comTimeout<T>(promise: Promise<T>, ms: number, valorPadrao: T): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((resolve) => setTimeout(() => resolve(valorPadrao), ms)),
-  ]);
-}
-
 async function carregarPdfjs() {
   const pdfjsLib = await import("pdfjs-dist");
   pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -90,66 +44,6 @@ async function carregarPdfjs() {
     import.meta.url,
   ).href;
   return pdfjsLib;
-}
-
-// Renderiza a página e empilha topo (primeiro -- o Worker usa a 1ª data
-// como vencimento) + rodapé num JPEG <= 1MB.
-async function recortarCabecalho(doc: any, numeroPagina: number): Promise<Blob | null> {
-  const pagina = await doc.getPage(numeroPagina);
-  const pagCanvas = document.createElement("canvas");
-  const canvas = document.createElement("canvas");
-  try {
-    const base = pagina.getViewport({ scale: 1 });
-    const viewport = pagina.getViewport({ scale: LARGURA_RECORTE_PX / base.width });
-    pagCanvas.width = Math.ceil(viewport.width);
-    pagCanvas.height = Math.ceil(viewport.height);
-    const pagCtx = pagCanvas.getContext("2d");
-    const ctx = canvas.getContext("2d");
-    if (!pagCtx || !ctx) return null;
-    pagCtx.fillStyle = "#ffffff";
-    pagCtx.fillRect(0, 0, pagCanvas.width, pagCanvas.height);
-    await pagina.render({ canvasContext: pagCtx, viewport }).promise;
-
-    const w = pagCanvas.width;
-    const faixa = Math.ceil(pagCanvas.height * FRACAO_FAIXA);
-    canvas.width = w;
-    canvas.height = faixa * 2;
-    ctx.drawImage(pagCanvas, 0, 0, w, faixa, 0, 0, w, faixa);
-    ctx.drawImage(pagCanvas, 0, pagCanvas.height - faixa, w, faixa, 0, faixa, w, faixa);
-
-    for (const qualidade of [0.85, 0.6, 0.4]) {
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", qualidade));
-      if (blob && blob.size <= LIMITE_BYTES_WORKER) return blob;
-    }
-    return null;
-  } finally {
-    for (const c of [pagCanvas, canvas]) { c.width = 0; c.height = 0; }
-    try { pagina.cleanup(); } catch (_) { /* noop */ }
-  }
-}
-
-// [2026-10] Chamada crua ao Worker (1 tentativa) -- a política de
-// nova tentativa, a ordem Worker -> leitura local e a fusão dos campos ficam
-// em lib/camposBoleto.ts (testável em Node com os PDFs reais).
-async function chamarWorker(doc: any, numeroPagina: number, nomeArquivo: string): Promise<RespostaWorkerBruta | null> {
-  const recorte = await recortarCabecalho(doc, numeroPagina);
-  if (!recorte) return null;
-  const formData = new FormData();
-  formData.append("file", recorte, nomeArquivo.replace(/\.pdf$/i, "") + `-topo-${numeroPagina}.jpg`);
-  const chamada = (async (): Promise<RespostaWorkerBruta> => {
-    try {
-      const resposta = await fetch(WORKER_URL, { method: "POST", body: formData });
-      const json = await resposta.json().catch(() => null);
-      if (!resposta.ok) console.warn(`[pixWorkerClient] worker respondeu ${resposta.status}.`);
-      return { status: resposta.status, json };
-    } catch (err) {
-      // "Failed to fetch": rede/CORS (o Worker estourado às vezes responde
-      // sem cabeçalho CORS e o navegador mostra como erro de rede).
-      console.warn("[pixWorkerClient] falha de rede no Worker.");
-      return { status: "rede", json: null };
-    }
-  })();
-  return comTimeout(chamada, TIMEOUT_POR_PAGINA_MS, { status: "timeout", json: null });
 }
 
 // OCR local (principal): Tesseract.js carregado sob demanda. [2026-12] Worker, motor WASM e modelo de português vêm do PRÓPRIO
@@ -160,8 +54,36 @@ const OCR_PROPRIO = {
   corePath: "/tesseract/core",
   langPath: "/tesseract/lang",
 };
+// 2º caminho: o mesmo modelo, SEM compressão (`gzip: false` => baixa `por.traineddata`): se o servidor entregar o .gz já descomprimido
+// (Content-Encoding) o caminho acima quebra e este não.
+const OCR_PROPRIO_SEM_GZIP = { ...OCR_PROPRIO, gzip: false };
 const OCR_CDN = { langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/por/4.0.0_best_int" };
 
+// Carregar o OCR (worker + motor WASM + idioma) leva alguns segundos; se passar disso, algo está bloqueado (rede, extensão, política da empresa):
+// vira erro com motivo em vez de a leitura ficar parada para sempre. Um worker que terminar de carregar tarde demais é encerrado.
+const LIMITE_CARGA_OCR_MS = (globalThis as { __OCR_LIMITE_MS__?: number }).__OCR_LIMITE_MS__ ?? 45_000; // (o teste automatizado encurta)
+function comLimite<T extends { terminate?: () => unknown }>(carga: Promise<T>, rotulo: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let estourou = false;
+    const timer = setTimeout(() => {
+      estourou = true;
+      reject(new Error("tempo esgotado ao carregar"));
+    }, LIMITE_CARGA_OCR_MS);
+    carga.then(
+      (w) => {
+        clearTimeout(timer);
+        if (estourou) void w.terminate?.();
+        else resolve(w);
+      },
+      (e) => {
+        clearTimeout(timer);
+        if (!estourou) reject(e);
+      },
+    );
+  });
+}
+
+let caminhoOcrQueFunciona = 0; // índice em `caminhos` (ver criarWorkerTesseract)
 const ambienteOcrNavegador = async (): Promise<AmbienteOcr> => {
   const { createWorker, PSM } = await import("tesseract.js");
   return {
@@ -174,12 +96,23 @@ const ambienteOcrNavegador = async (): Promise<AmbienteOcr> => {
     paraImagem: (canvas) => canvas,
     // Mesmo modelo usado na validação com os 95 PDFs reais (português, ~1,4MB, cacheado pelo navegador).
     criarWorkerTesseract: async () => {
-      try {
-        return await createWorker("por", 1, { ...OCR_PROPRIO, logger: () => {} });
-      } catch (err) {
-        console.warn("[pixWorkerClient] OCR do próprio site indisponível; tentando o CDN:", (err as Error).message);
-        return createWorker("por", 1, { ...OCR_CDN, logger: () => {} });
+      // Caminhos em ordem: modelo do próprio site (.gz) -> do próprio site sem compressão -> CDN. Todos com limite de tempo.
+      const caminhos: Array<[string, Record<string, unknown>]> = [["site", OCR_PROPRIO], ["site_sem_gz", OCR_PROPRIO_SEM_GZIP], ["cdn", OCR_CDN]];
+      const falhas: string[] = [];
+      // Começa pelo caminho que já funcionou (os leitores seguintes não esperam o limite de tempo dos que falham).
+      for (const [rotulo, opcoes] of [...caminhos.slice(caminhoOcrQueFunciona), ...caminhos.slice(0, caminhoOcrQueFunciona)]) {
+        try {
+          const w = await comLimite(createWorker("por", 1, { ...opcoes, logger: () => {} }), rotulo);
+          caminhoOcrQueFunciona = caminhos.findIndex(([r]) => r === rotulo);
+          return w;
+        } catch (err) {
+          const motivo = (err as Error)?.message ?? (err ? String(err) : "sem detalhe");
+          console.warn(`[pixWorkerClient] OCR (${rotulo}) indisponível:`, motivo);
+          falhas.push(`${rotulo} ${motivo}`);
+        }
       }
+      // Todos os caminhos falharam: o erro que sobe leva os três, para o motivo mostrado na tela dizer o que houve de verdade.
+      throw new Error(falhas.join("; "));
     },
     PSM: { AUTO: PSM.AUTO, SPARSE_TEXT: PSM.SPARSE_TEXT, SINGLE_LINE: PSM.SINGLE_LINE },
     maxParalelo: OCR_PARALELO,
@@ -192,23 +125,21 @@ async function extrairCamposOcr(arquivo: File | Blob, nomeArquivo: string): Prom
     const pdfjsLib = await carregarPdfjs();
     doc = await pdfjsLib.getDocument({ data: await arquivo.arrayBuffer() }).promise;
     const { campos, fontes, motivo } = await extrairCamposDoBoleto(doc, nomeArquivo, {
-      chamarWorker: (d, p) => chamarWorker(d, p, nomeArquivo),
       ambienteOcr: ambienteOcrNavegador,
-      modoWorker: MODO_WORKER,
       log: (nivel, msg) => console[nivel](msg),
     });
     console.info(`[pixWorkerClient] ${nomeArquivo}: código=${fontes.codigo ?? "—"} vencimento=${fontes.vencimento ?? "—"}${motivo ? ` (${motivo})` : ""}`);
     return campos ? { ...campos, motivoLeitura: motivo } : { pixCopiaColaTexto: null, valor: null, vencimento: null, linhaDigitavel: null, codigo: null, nome: null, cpf: null, motivoLeitura: motivo };
   } catch (err) {
     console.error("[pixWorkerClient] erro ao extrair campos do PDF:", (err as Error).message);
-    return null;
+    return { pixCopiaColaTexto: null, valor: null, vencimento: null, linhaDigitavel: null, codigo: null, nome: null, cpf: null, motivoLeitura: `codigo_e_vencimento_nao_lidos;leitura_falhou:${detalheCurto(err)}` };
   } finally {
     try { doc?.destroy(); } catch (_) { /* noop */ }
   }
 }
 
 // Ponto de entrada principal: roda a extração local do Pix (via QR, ver
-// pixExtractor.ts) e o OCR de texto (via Worker) EM PARALELO -- são
+// pixExtractor.ts) e o OCR de texto (local) EM PARALELO -- são
 // pipelines independentes, um não precisa esperar o outro. O Pix só vem
 // como `null` de propósito se nem o QR local nem o fallback de texto do OCR
 // acharem nada -- o restante dos campos (valor/vencimento/linha digitável)

@@ -1,7 +1,8 @@
 // [2026-12] Copia os arquivos do OCR local (Tesseract.js) para public/tesseract/ -- o navegador passa a baixá-los DO PRÓPRIO SITE
 // (Vercel) em vez do jsDelivr/CDN: leitura do PDF sem depender de serviço externo. Roda antes do build/dev; a pasta é gerada
 // (gitignored). Falhar aqui não derruba o build: o código cai no CDN se os arquivos não existirem.
-import { cpSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,4 +32,11 @@ for (const [de, para] of copias) {
   cpSync(de, para);
   ok++;
 }
-console.log(`[tesseract] ${ok}/${copias.length} arquivos em public/tesseract/`);
+// Também o modelo SEM compressão (por.traineddata): 2º caminho de carga no navegador, que não depende de como o servidor/CDN entrega
+// um arquivo .gz (se ele mandar "Content-Encoding: gzip", o navegador já descomprime e o Tesseract tenta descomprimir de novo e trava).
+const gz = join(destino, "lang", "por.traineddata.gz");
+if (existsSync(gz)) {
+  writeFileSync(join(destino, "lang", "por.traineddata"), gunzipSync(readFileSync(gz)));
+  ok++;
+}
+console.log(`[tesseract] ${ok}/${copias.length + 1} arquivos em public/tesseract/`);

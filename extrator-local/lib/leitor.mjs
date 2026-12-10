@@ -54,7 +54,7 @@ export async function lerPdf(bytes, nomeArquivo) {
     doc = await pdfjs.getDocument({ data: bytes.slice(), canvasFactory: fabrica, useSystemFonts: true, isEvalSupported: false }).promise;
     const [pix, campos] = await Promise.all([
       extrairPixDoDocumento(doc, (w, h) => createCanvas(w, h)).catch((e) => ({ erro: e.message })),
-      extrairCamposDoBoleto(doc, nomeArquivo, { chamarWorker: async () => null, ambienteOcr: ambiente, modoWorker: "desligado" }),
+      extrairCamposDoBoleto(doc, nomeArquivo, { ambienteOcr: ambiente }),
     ]);
     const c = campos.campos;
     return {

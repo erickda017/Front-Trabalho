@@ -1,7 +1,5 @@
-// [2026-10] OCR LOCAL do cabeçalho do boleto (Tesseract.js, no navegador) --
-// FALLBACK do Worker `processo-de-pdf`: só roda quando o Worker falhou ou não
-// achou o Código (ver extrairCamposDoBoleto em pixWorkerClient.ts). O Worker
-// continua sendo o caminho principal.
+// [2026-10] OCR LOCAL do cabeçalho do boleto (Tesseract.js, no navegador ou em Node) --
+// [2026-12] hoje é o ÚNICO leitor de PDF imagem (o Worker externo `processo-de-pdf` foi aposentado; ver camposBoleto.ts).
 //
 // Por quê: os boletos reais da Claro (95 PDFs de novembro/2026 no
 // REPO-DE-TESTES) são IMAGEM pura -- não têm camada de texto, então a leitura
