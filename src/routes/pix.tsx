@@ -417,7 +417,7 @@ function Pix() {
             situacao: clienteCasado ? "salvo" : "salvo_sem_cliente",
             detalhe:
               (clienteCasado
-                ? `Cliente: ${clienteCasado.nome}.`
+                ? "PDF anexado ao cliente."
                 : "Nenhum cliente cadastrado com esse nome de arquivo — vincule na lista abaixo.") +
               avisoPdf,
             ms: Date.now() - t0,
@@ -481,7 +481,7 @@ function Pix() {
             nomeLido: resultado.nome ?? null,
             cliente: resultado.cliente_nome ?? null,
             detalhe: resultado.cliente_id
-              ? `Cliente: ${resultado.cliente_nome ?? ""}.`
+              ? "Pix salvo no cliente."
               : "Nenhum cliente cadastrado com esse nome de arquivo — vincule na lista abaixo.",
             ms: Date.now() - t0,
           });

@@ -225,7 +225,7 @@ export function RelatorioLote({
         </div>
 
         <div className="border-border max-h-[32rem] overflow-auto rounded-md border">
-          <table className="w-full min-w-[60rem] border-collapse text-left">
+          <table className="w-full min-w-[52rem] border-collapse text-left">
             <thead className="bg-surface sticky top-0 z-10">
               <tr className="border-border border-b">
                 <th className="th-cell">Arquivo</th>
@@ -233,9 +233,7 @@ export function RelatorioLote({
                 <th className="th-cell">Código (OS)</th>
                 <th className="th-cell">Vencimento</th>
                 <th className="th-cell">Valor</th>
-                <th className="th-cell">Nome lido</th>
-                <th className="th-cell">Pix</th>
-                <th className="th-cell">Cliente</th>
+                <th className="th-cell">Nome lido / cliente</th>
                 <th className="th-cell">Detalhe</th>
               </tr>
             </thead>
@@ -248,7 +246,7 @@ export function RelatorioLote({
                 const motivo = descreverMotivoLeitura(i.motivo);
                 return (
                   <tr key={i.id} className="border-border border-t align-top">
-                    <td className="td-cell max-w-[16rem]">
+                    <td className="td-cell max-w-[12rem]">
                       <span className="block truncate" title={i.nome}>
                         {i.nome}
                       </span>
@@ -262,40 +260,36 @@ export function RelatorioLote({
                         {ROTULO_SITUACAO[i.situacao]}
                       </StatusPill>
                     </td>
-                    <td className="td-cell whitespace-nowrap font-mono text-xs tabular-nums">
+                    <td className="td-cell font-mono text-xs whitespace-nowrap tabular-nums">
                       {lido
                         ? (i.codigo ?? <span className="text-warning font-sans">não lido</span>)
                         : ""}
                     </td>
-                    <td className="td-cell whitespace-nowrap text-xs tabular-nums">
+                    <td className="td-cell text-xs whitespace-nowrap tabular-nums">
                       {lido ? (i.vencimento ?? <span className="text-warning">não lido</span>) : ""}
                     </td>
-                    <td className="td-cell whitespace-nowrap text-xs tabular-nums">
+                    <td className="td-cell text-xs whitespace-nowrap tabular-nums">
                       {lido ? (i.valor ?? <span className="text-subtle">—</span>) : ""}
                     </td>
-                    <td className="td-cell max-w-[14rem] text-xs">
-                      <span className="block truncate" title={i.nomeLido ?? undefined}>
-                        {lido ? (i.nomeLido ?? <span className="text-subtle">—</span>) : ""}
-                      </span>
-                    </td>
-                    <td className="td-cell text-xs">
-                      {lido ? (
-                        i.pix ? (
-                          <span className="text-success">sim</span>
-                        ) : (
-                          <span className="text-warning">não</span>
-                        )
-                      ) : (
-                        ""
+                    <td className="td-cell max-w-[13rem] text-xs">
+                      {lido && (
+                        <>
+                          <span className="block truncate" title={i.nomeLido ?? undefined}>
+                            {i.nomeLido ?? <span className="text-subtle">—</span>}
+                          </span>
+                          <span
+                            className={cn(
+                              "block truncate text-[11px]",
+                              i.cliente ? "text-subtle" : "text-warning",
+                            )}
+                            title={i.cliente ?? undefined}
+                          >
+                            {i.cliente ? `Cliente: ${i.cliente}` : "sem cliente"}
+                          </span>
+                        </>
                       )}
                     </td>
-                    <td className="td-cell max-w-[12rem] text-xs">
-                      <span className="block truncate" title={i.cliente ?? undefined}>
-                        {i.cliente ??
-                          (lido ? <span className="text-subtle">não vinculado</span> : "")}
-                      </span>
-                    </td>
-                    <td className="td-cell min-w-[16rem] text-xs text-pretty">
+                    <td className="td-cell min-w-[14rem] text-xs text-pretty">
                       {i.detalhe && (
                         <span
                           className={
@@ -315,7 +309,7 @@ export function RelatorioLote({
               })}
               {visiveis.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="text-subtle px-4 py-8 text-center text-sm">
+                  <td colSpan={7} className="text-subtle px-4 py-8 text-center text-sm">
                     Nenhum arquivo neste filtro.
                   </td>
                 </tr>
