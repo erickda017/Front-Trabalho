@@ -65,12 +65,12 @@
   </section>
 
   <section class="card">
-    <h2><span class="n">2</span> Escolher os PDFs</h2>
+    <h2><span class="n">2</span> Escolher os PDFs <span class="mut">— a lista acumula: adicione de quantas pastas quiser, depois clique em Iniciar</span></h2>
     <label>Caminho de uma pasta (ou .zip) neste computador</label>
-    <div class="linha"><input type="text" id="caminho" style="flex:1;min-width:260px" placeholder="Ex.: C:\Users\voce\Downloads\faturas"><button id="buscar">Carregar</button></div>
+    <div class="linha"><input type="text" id="caminho" style="flex:1;min-width:260px" placeholder="Ex.: C:\Users\voce\Downloads\faturas"><button id="buscar">Adicionar à lista</button></div>
     <div class="drop" id="drop">ou arraste os PDFs / a pasta para cá &nbsp;·&nbsp; <button id="pickPasta">Escolher pasta…</button> <button id="pickArqs">Escolher arquivos…</button>
       <input type="file" id="filePasta" webkitdirectory multiple class="oculto"><input type="file" id="fileArqs" accept=".pdf,.zip" multiple class="oculto"></div>
-    <div id="fonteMsg" class="mut" style="margin-top:8px"></div>
+    <div class="linha" style="margin-top:8px"><span id="fonteMsg" class="mut"></span><button id="limpar" class="oculto">Limpar lista</button></div>
   </section>
 
   <section class="card">

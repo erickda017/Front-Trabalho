@@ -1870,3 +1870,4 @@ Para lotes de centenas de PDFs: ferramenta Node que roda no PC do operador, lê 
 - **Retomável**: `dados/enviados.json` (conteúdo+nome) evita duplicar ao repetir; "Só extrair" gera tabela/CSV sem enviar.
 - **Segurança**: só 127.0.0.1, confere Host/Origin, exige `X-Extrator`. `dados/` e `node_modules/` ficam fora do git; nunca commitar PDFs de clientes.
 - Teste: `npm run teste` (site de mentira local + PDFs de `testes/pdfs`).
+- **Lista acumulativa (2026-12)**: escolher/arrastar/colar caminho só ADICIONA PDFs em espera (`POST /api/fonte` acumula; repetidos por caminho ou conteúdo+nome são ignorados; `POST /api/limpar-lista` zera); a leitura só começa no "Iniciar (N na fila)". Dá para juntar PDFs de várias pastas e adicionar mais depois de um lote concluído.

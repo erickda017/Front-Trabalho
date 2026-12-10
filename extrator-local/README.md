@@ -15,8 +15,8 @@ com o mesmo método do site (`lib/pixQr.mjs`, CRC conferido). Só muda que aqui 
 3. **Conectar**: e-mail e senha que você usa no site. Os endereços (API, Supabase, chave anon) vêm do `.env` do front, se existir na pasta acima;
    senão abra "Endereços do site" e cole os valores `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (os mesmos da Vercel).
    A senha **não é salva**; só o e-mail e os endereços ficam em `dados/config.json`.
-4. **Escolher os PDFs**: cole o caminho de uma pasta (ou `.zip`), ou arraste/escolha os arquivos.
-5. **Iniciar**. Acompanhe a tabela. Ao terminar, clique em **Atualizar Pix** na planilha.
+4. **Escolher os PDFs**: cole o caminho de uma pasta (ou `.zip`), ou arraste/escolha os arquivos. Eles ficam **em espera**: a lista acumula, então repita o passo com outras pastas quantas vezes quiser (repetidos são ignorados; "Limpar lista" zera).
+5. **Iniciar** (só começa aqui). Acompanhe a tabela. Ao terminar, clique em **Atualizar Pix** na planilha.
 
 ## O que ele faz por PDF (igual à tela /pix)
 
